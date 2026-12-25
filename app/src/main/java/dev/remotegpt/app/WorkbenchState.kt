@@ -67,6 +67,8 @@ data class HostWorkspace(
     val terminals: List<TerminalTab> = emptyList(), val selectedTerminal: String? = null,
     val openingTerminalProjects: Set<String> = emptySet(),
     val loadingHistory: Boolean = false,
+    val accountRateLimits: AccountRateLimits? = null,
+    val loadingAccountRateLimits: Boolean = false,
 )
 
 /** Codex reports the login kind as an identifier ("apiKey", "chatgpt"); show it as people say it. */

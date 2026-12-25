@@ -1,6 +1,9 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package dev.remotegpt.app.ui
 
+import android.icu.text.MeasureFormat
+import android.icu.util.Measure
+import android.icu.util.MeasureUnit
 import dev.remotegpt.app.tr
 import dev.remotegpt.app.R
 
@@ -30,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
@@ -38,6 +42,10 @@ import androidx.compose.ui.unit.dp
 import dev.remotegpt.app.*
 import dev.remotegpt.app.data.StorageUsage
 import dev.remotegpt.client.HostProfile
+import dev.remotegpt.client.RateLimitWindow
+import java.text.DateFormat
+import java.text.NumberFormat
+import java.util.Date
 import java.util.Locale
 
 @Composable fun ManagementPage(title: String, onBack: () -> Unit, bottom: @Composable () -> Unit = {}, snackbar: SnackbarHostState? = null, actions: @Composable RowScope.() -> Unit = {}, content: @Composable (PaddingValues) -> Unit) {
@@ -309,7 +317,7 @@ private fun formatStorageBytes(bytes: Long): String {
 
 @Composable fun HostDetailsScreen(profile: HostProfile, workspace: HostWorkspace, onBack: () -> Unit, onEdit: () -> Unit,
     onConnect: () -> Unit, onDisconnect: () -> Unit, snackbar: SnackbarHostState? = null,
-    onEditSection: (HostEditorSection) -> Unit = { onEdit() }) {
+    onEditSection: (HostEditorSection) -> Unit = { onEdit() }, onOpenEnvironment: () -> Unit = {}) {
     val connected = workspace.connection == ConnectionStatus.ONLINE
     var showEnvironment by rememberSaveable(profile.id) { mutableStateOf(false) }
     LaunchedEffect(connected) { if (!connected) showEnvironment = false }
@@ -332,18 +340,55 @@ private fun formatStorageBytes(bytes: Long): String {
                     if (profile.codexPath == "codex" && profile.defaultCwd.isBlank() && profile.socketPath.isBlank()) null else tr(R.string.ui_custom_configuration)) { onEditSection(HostEditorSection.REMOTE) }
             }
             if (connected) item {
-                ServerSettingRow(tr(R.string.ui_remote_environment), WorkbenchIcons.Info) { showEnvironment = true }
+                ServerSettingRow(tr(R.string.ui_remote_environment), WorkbenchIcons.Info) {
+                    onOpenEnvironment()
+                    showEnvironment = true
+                }
             }
         }
     }
     if (showEnvironment && connected) AlertDialog(onDismissRequest = { showEnvironment = false },
         title = { Text(tr(R.string.ui_remote_environment)) }, text = {
-            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 Text(workspace.account.ifBlank { tr(R.string.ui_available_after_connecting) })
                 Text(tr(R.string.ui_app_server) + " · " + workspace.serverVersion.ifBlank { tr(R.string.ui_not_loaded) },
                     style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(tr(R.string.ui_codex_usage_limits), style = MaterialTheme.typography.titleSmall)
+                    when {
+                        workspace.loadingAccountRateLimits -> Text(tr(R.string.ui_loading_usage_limits))
+                        workspace.accountRateLimits == null -> Text(tr(R.string.ui_unavailable))
+                        else -> {
+                            workspace.accountRateLimits.primary?.let { RateLimitWindowDetails(it, tr(R.string.ui_primary_usage_window)) }
+                            workspace.accountRateLimits.secondary?.let { RateLimitWindowDetails(it, tr(R.string.ui_secondary_usage_window)) }
+                        }
+                    }
+                }
             }
         }, confirmButton = { TextButton(onClick = { showEnvironment = false }) { Text(tr(R.string.ui_close)) } })
+}
+
+@Composable private fun RateLimitWindowDetails(window: RateLimitWindow, defaultTitle: String) {
+    val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
+    val percent = NumberFormat.getPercentInstance(locale)
+    val duration = window.durationMinutes?.let { minutes ->
+        val measure = when {
+            minutes % 1_440 == 0L -> Measure(minutes / 1_440, MeasureUnit.DAY)
+            minutes % 60 == 0L -> Measure(minutes / 60, MeasureUnit.HOUR)
+            else -> Measure(minutes, MeasureUnit.MINUTE)
+        }
+        MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.WIDE).format(measure)
+    }
+    val reset = window.resetsAt?.let {
+        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).format(Date(it * 1000))
+    } ?: tr(R.string.ui_unavailable)
+    Column {
+        Text(duration?.let { tr(R.string.ui_usage_window_duration, it) } ?: defaultTitle,
+            style = MaterialTheme.typography.labelLarge)
+        Text(tr(R.string.ui_usage_window_percentages, percent.format(window.usedPercent / 100.0),
+            percent.format((100 - window.usedPercent).coerceAtLeast(0) / 100.0)))
+        Text(tr(R.string.ui_usage_window_reset, reset))
+    }
 }
 
 /** One stable control owns both connection state and its next action. */

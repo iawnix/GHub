@@ -264,6 +264,13 @@
     <string name="ui_direct_connection" formatted="false">直连</string>
     <string name="ui_hops">%1$s 级</string>
     <string name="ui_remote_environment" formatted="false">远端环境</string>
+    <string name="ui_codex_usage_limits">Codex 使用额度</string>
+    <string name="ui_loading_usage_limits">正在读取额度…</string>
+    <string name="ui_primary_usage_window">主要周期</string>
+    <string name="ui_secondary_usage_window">次要周期</string>
+    <string name="ui_usage_window_duration">%1$s周期</string>
+    <string name="ui_usage_window_percentages">已用 %1$s · 剩余 %2$s</string>
+    <string name="ui_usage_window_reset">重置时间 · %1$s</string>
     <string name="ui_available_after_connecting" formatted="false">连接后读取</string>
     <string name="ui_not_loaded" formatted="false">未读取</string>
     <string name="ui_app_server" formatted="false">应用服务（App Server）</string>

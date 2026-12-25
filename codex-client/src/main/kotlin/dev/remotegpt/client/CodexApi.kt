@@ -184,4 +184,7 @@ class CodexApi(val rpc: RpcClient) {
         return result.distinctBy { it.id }
     }
     suspend fun account() = rpc.request("account/read", buildJsonObject { put("refreshToken", false) })
+
+    suspend fun accountRateLimits(): AccountRateLimits? =
+        parseAccountRateLimits(rpc.request("account/rateLimits/read"))
 }

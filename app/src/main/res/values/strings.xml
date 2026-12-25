@@ -267,6 +267,13 @@
     <string name="ui_direct_connection" formatted="false">Direct connection</string>
     <string name="ui_hops">%1$s hops</string>
     <string name="ui_remote_environment" formatted="false">Remote environment</string>
+    <string name="ui_codex_usage_limits">Codex usage limits</string>
+    <string name="ui_loading_usage_limits">Loading usage limits…</string>
+    <string name="ui_primary_usage_window">Primary window</string>
+    <string name="ui_secondary_usage_window">Secondary window</string>
+    <string name="ui_usage_window_duration">%1$s window</string>
+    <string name="ui_usage_window_percentages">%1$s used · %2$s remaining</string>
+    <string name="ui_usage_window_reset">Reset time · %1$s</string>
     <string name="ui_available_after_connecting" formatted="false">Available after connecting</string>
     <string name="ui_not_loaded" formatted="false">Not loaded</string>
     <string name="ui_app_server" formatted="false">App Server</string>

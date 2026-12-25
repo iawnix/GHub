@@ -172,7 +172,8 @@ import java.util.UUID
         onBack = { settingsHostId = null; showHosts = true }, onEdit = { hostEditorMode = "overview"; hostEditor.open(settingsHost) },
         onConnect = { if (settingsWorkspace.needsBootstrap) bootstrapHost = settingsHost.id else vm.connect(settingsHost.id) },
         onDisconnect = { vm.disconnect(settingsHost.id) }, snackbar = snackbars,
-        onEditSection = { section -> hostEditorMode = "section"; hostEditor.open(settingsHost, section) }) }
+        onEditSection = { section -> hostEditorMode = "section"; hostEditor.open(settingsHost, section) },
+        onOpenEnvironment = { vm.refreshAccountRateLimits(settingsHost.id) }) }
     else GlassWorkbenchScaffold(
         glassEnabled = (showHome || showConversation) && state.workspace.connection == ConnectionStatus.ONLINE,
         snackbarHost = {
