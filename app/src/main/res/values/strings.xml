@@ -301,6 +301,8 @@
     <string name="ui_ultra" formatted="false">Ultra</string>
     <string name="ui_default" formatted="false">Default</string>
     <string name="ui_archived_sessions" formatted="false">Archived sessions</string>
+    <string name="ui_forked_session">Forked session</string>
+    <string name="ui_forked_from">Forked from %1$s</string>
     <string name="ui_projects" formatted="false">Projects</string>
     <string name="ui_back_to_recent" formatted="false">Back to recent</string>
     <string name="ui_archived" formatted="false">Archived</string>

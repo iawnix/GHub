@@ -50,6 +50,7 @@ data class HostWorkspace(
     val archivingThreads: Set<String> = emptySet(), val threadListRevision: Long = 0,
     val projects: List<ProjectProfile> = emptyList(), val selectedProject: String? = null,
     val hiddenProjects: Set<String> = emptySet(),
+    val projectThreads: Map<String, ThreadSummary> = emptyMap(),
     /** Process-local remote image files used by inline conversation previews. */
     val imagePreviews: Map<String, String> = emptyMap(),
     val imageLoading: Set<String> = emptySet(),
@@ -114,5 +115,7 @@ data class WorkbenchState(
         ?: workspace.selectedSummary?.takeIf { it.id == workspace.selectedThread }
     val conversation get() = workspace.conversations[workspace.selectedThread]
     val draft get() = workspace.drafts[workspace.selectedThread] ?: Draft()
-    val project get() = workspace.projects.firstOrNull { it.path == workspace.selectedProject }
+    val project get() = workspace.selectedProject?.let { path ->
+        workspace.projects.firstOrNull { it.path == path } ?: ProjectProfile(path)
+    }
 }

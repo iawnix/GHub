@@ -298,6 +298,8 @@
     <string name="ui_ultra" formatted="false">极高</string>
     <string name="ui_default" formatted="false">默认</string>
     <string name="ui_archived_sessions" formatted="false">归档会话</string>
+    <string name="ui_forked_session">分叉会话</string>
+    <string name="ui_forked_from">分叉自 %1$s</string>
     <string name="ui_projects" formatted="false">项目</string>
     <string name="ui_back_to_recent" formatted="false">返回最近</string>
     <string name="ui_archived" formatted="false">已归档</string>

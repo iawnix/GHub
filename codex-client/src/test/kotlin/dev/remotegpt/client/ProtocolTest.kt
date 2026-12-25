@@ -22,6 +22,23 @@ private class FixtureTransport(override var isOpen: Boolean = true) : MessageTra
 }
 
 class ProtocolTest {
+    @Test fun `thread summaries carry source thread ids alongside their real cwd`() {
+        val cwd = "/home/dev/.codex/worktrees/6a45/project-name"
+        val raw = buildJsonObject {
+            put("id", "fork")
+            put("cwd", cwd)
+            put("forkedFromId", "parent")
+        }
+        val summary = threadSummary(raw)
+        assertEquals("parent", summary.forkedFromId)
+        assertEquals(cwd, summary.cwd)
+        assertEquals(summary, wireJson.decodeFromString<ThreadSummary>(wireJson.encodeToString(ThreadSummary.serializer(), summary)))
+        assertNull(threadSummary(JsonObject(raw - "forkedFromId")).forkedFromId)
+        assertNull(threadSummary(JsonObject(raw + ("forkedFromId" to JsonNull))).forkedFromId)
+        assertNull(threadSummary(JsonObject(raw + ("forkedFromId" to JsonPrimitive("fork")))).forkedFromId)
+        assertNull(wireJson.decodeFromString<ThreadSummary>("""{"id":"old","title":"Old","cwd":"/project"}""").forkedFromId)
+    }
+
     @Test fun `plan and execute turns carry real mode settings while ordinary turns inherit`() = runTest {
         val t = FixtureTransport(); val rpc = RpcClient(t); rpc.connect(); val api = CodexApi(rpc)
         for (mode in listOf(null, "plan", "default")) {

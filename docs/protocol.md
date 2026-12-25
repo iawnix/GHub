@@ -62,6 +62,8 @@ proxy 通道使用原始字节流，无 PTY；stderr 单独读取。终端功能
 
 CLI 和手机共享同一个用户、配置目录及 daemon 时，可订阅同一持久化会话，继续处理原任务和审批。
 
+会话元数据中的 `forkedFromId` 标记分叉并指向源会话。位于 `~/.codex/worktrees/` 的分叉会话根据已知的源会话归入同一项目。源会话未列出时，客户端用 `thread/read` 补查元数据，找不到来源时保留按目录分组。归类只影响项目列表，会话、附件、文件和终端继续使用实际工作目录。
+
 ### 首条消息之前
 
 新会话可能尚未生成 rollout。此时 `thread/read` 能返回元数据，`thread/resume` 或 `thread/turns/list` 可能返回 `no rollout found`、`not materialized yet`。

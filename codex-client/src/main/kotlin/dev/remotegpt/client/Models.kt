@@ -39,6 +39,7 @@ data class ThreadSummary(
     // Local lifecycle marker; thread/start has not yet materialized history.
     val awaitingFirstMessage: Boolean = false,
     val model: String? = null, val reasoningEffort: String? = null,
+    val forkedFromId: String? = null,
 )
 
 data class ModelOption(val id: String, val name: String, val efforts: List<String>,
@@ -50,6 +51,8 @@ fun threadSummary(raw: JsonObject, archived: Boolean = false): ThreadSummary = T
     cwd = raw.string("cwd").orEmpty(), status = raw.obj("status").string("type") ?: "notLoaded",
     updatedAt = (raw["updatedAt"] as? JsonPrimitive)?.longOrNull ?: 0, archived = archived,
     model = raw.string("model"), reasoningEffort = raw.string("reasoningEffort"),
+    forkedFromId = (raw["forkedFromId"] as? JsonPrimitive)?.takeIf { it.isString }
+        ?.contentOrNull?.takeIf { it.isNotBlank() && it != raw.string("id") },
 )
 
 @Serializable

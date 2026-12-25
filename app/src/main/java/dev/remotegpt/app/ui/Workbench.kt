@@ -289,10 +289,10 @@ import java.util.UUID
         onDismiss = { showHostSwitcher = false },
     )
     menuProject?.let { path ->
-        val project = state.workspace.projects.firstOrNull { it.path == path }
+        val name = state.workspace.projects.firstOrNull { it.path == path }?.name ?: projectName(path)
         WorkbenchBottomSheet(onDismissRequest = { menuProject = null }) {
             Column(Modifier.padding(16.dp)) {
-                Text(project?.name ?: tr(R.string.ui_projects), Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
+                Text(name, Modifier.padding(16.dp), style = MaterialTheme.typography.titleLarge)
                 Text(path, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 SheetAction(if (state.workspace.creatingThreadCwd == path) tr(R.string.ui_creating) else tr(R.string.ui_create_session), WorkbenchIcons.NewSession, enabled = state.workspace.creatingThreadCwd == null && path.startsWith('/')) { menuProject = null; vm.createThread(path) }
                 SheetAction(tr(R.string.ui_files), WorkbenchIcons.FolderOpen, enabled = path.startsWith('/')) { menuProject = null; vm.openProject(path); vm.selectTab(WorkspaceTab.FILES) }
@@ -302,7 +302,7 @@ import java.util.UUID
             }
         }
     }
-    renameProject?.let { path -> TextPrompt(tr(R.string.ui_rename_project), tr(R.string.ui_project_name), state.workspace.projects.firstOrNull { it.path == path }?.name.orEmpty(),
+    renameProject?.let { path -> TextPrompt(tr(R.string.ui_rename_project), tr(R.string.ui_project_name), state.workspace.projects.firstOrNull { it.path == path }?.name ?: projectName(path),
         onDismiss = { renameProject = null }, onConfirm = { vm.saveProject(it, path); renameProject = null }) }
 
     if (showProjectEditor) ProjectEditor(state.profile?.defaultCwd.orEmpty(), onDismiss = { showProjectEditor = false },
