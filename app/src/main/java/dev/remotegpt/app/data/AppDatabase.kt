@@ -20,7 +20,9 @@ data class DraftRow(val hostId: String, val threadId: String, val json: String)
 
 @Dao interface WorkbenchDao {
     @Query("SELECT * FROM hosts") fun hosts(): Flow<List<HostRow>>
+    @Query("SELECT * FROM hosts") suspend fun savedHosts(): List<HostRow>
     @Upsert suspend fun putHost(row: HostRow)
+    @Insert suspend fun insertHosts(rows: List<HostRow>)
     @Query("DELETE FROM hosts WHERE id = :id") suspend fun deleteHost(id: String)
     @Query("SELECT * FROM threads WHERE hostId = :host") suspend fun threads(host: String): List<ThreadRow>
     @Upsert suspend fun putThreads(rows: List<ThreadRow>)

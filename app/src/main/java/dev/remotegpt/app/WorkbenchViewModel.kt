@@ -7,6 +7,7 @@ import android.net.*
 import android.provider.OpenableColumns
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.termux.terminal.*
 import dev.remotegpt.app.data.*
 import dev.remotegpt.client.*
@@ -2381,6 +2382,38 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             message(tr(R.string.ui_diagnostics_exported_without_credentials_or_message_content))
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) { record("export_failed", e.javaClass.simpleName); message(tr(R.string.ui_could_not_export_diagnostics_choose_a_writable)) }
+    }
+
+    private suspend fun savedProfiles(): List<HostProfile> =
+        dao.savedHosts().map { wireJson.decodeFromString<HostProfile>(it.json) }
+
+    fun exportServerBackup(uri: Uri) = viewModelScope.launch {
+        try {
+            withContext(Dispatchers.IO) {
+                val backup = HostProfileBackup.encode(savedProfiles())
+                val destination = app.contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open backup file")
+                destination.use { it.write(backup) }
+            }
+            message(tr(R.string.ui_server_backup_exported))
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { message(tr(R.string.ui_server_backup_export_failed)) }
+    }
+
+    fun importServerBackup(uri: Uri) = viewModelScope.launch {
+        try {
+            val backup = withContext(Dispatchers.IO) {
+                val source = app.contentResolver.openInputStream(uri) ?: error("Cannot open backup file")
+                source.use { HostProfileBackup.decode(it) }
+            }
+            val added = app.database.withTransaction {
+                val profiles = backup.newProfiles(savedProfiles())
+                if (profiles.isNotEmpty()) dao.insertHosts(profiles.map { HostRow(it.id, wireJson.encodeToString(it)) })
+                profiles.size
+            }
+            message(if (added == 0) tr(R.string.ui_server_backup_no_new_connections)
+                else tr(R.string.ui_server_backup_imported, added))
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) { message(tr(R.string.ui_server_backup_import_failed)) }
     }
 
     override fun onCleared() {

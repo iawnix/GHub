@@ -218,6 +218,14 @@
     <string name="ui_connection" formatted="false">连接</string>
     <string name="ui_connection_overview" formatted="false">连接概览</string>
     <string name="ui_servers" formatted="false">服务器</string>
+    <string name="ui_server_backup_actions">SSH 备份选项</string>
+    <string name="ui_export_server_backup">导出 SSH 备份</string>
+    <string name="ui_import_server_backup">恢复 SSH 备份</string>
+    <string name="ui_server_backup_exported">已保存 SSH 备份，未包含密码、私钥或私钥口令。</string>
+    <string name="ui_server_backup_export_failed">无法保存 SSH 备份。</string>
+    <string name="ui_server_backup_no_new_connections">备份中没有新的 SSH 连接。</string>
+    <string name="ui_server_backup_imported">已恢复 %1$d 个 SSH 连接。连接前请补充所需的凭据。</string>
+    <string name="ui_server_backup_import_failed">无法恢复 SSH 备份。请选择有效的 GHub SSH 备份文件。</string>
     <string name="ui_servers_189">%1$s 台</string>
     <string name="ui_ssh_connections_keys_and_jump_hosts" formatted="false">SSH 连接、密钥与跳板机</string>
     <string name="ui_keep_connected_in_background" formatted="false">后台常驻</string>
