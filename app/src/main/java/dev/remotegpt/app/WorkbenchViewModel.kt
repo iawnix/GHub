@@ -766,7 +766,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                     else {
                         rt.rpc.rejectUnsupported(event.request)
-                        message(tr(R.string.ui_this_client_cannot_handle_no_permission_was , event.request.method))
+                        val request = event.request
+                        message(if (request.isDynamicToolCall) {
+                            tr(R.string.ui_dynamic_tool_unavailable, request.dynamicToolName ?: request.method)
+                        } else {
+                            tr(R.string.ui_this_client_cannot_handle_no_permission_was, request.method)
+                        })
                     }
                 }
                 is RpcEvent.Notification -> {

@@ -48,6 +48,7 @@
     <string name="ui_run_codex_login_on_the_server_first" formatted="false">请先在远端运行 codex login</string>
     <string name="ui_the_server_is_connected_but_session_sync" formatted="false">主机连接正常，但会话同步被拒绝。请切换会话，或重试同步。</string>
     <string name="ui_this_client_cannot_handle_no_permission_was">此客户端尚不支持 %1$s，未授予任何权限。请在 CLI 处理。</string>
+    <string name="ui_dynamic_tool_unavailable">GHub 无法运行 %1$s。请回到提供此工具的客户端重试，例如原来的 ChatGPT 桌面端会话。</string>
     <string name="ui_output_processing_is_behind_restoring_the_session" formatted="false">输出处理积压，正在恢复会话。</string>
     <string name="ui_connection_heartbeat_timed_out_reconnecting" formatted="false">连接心跳超时，正在重新连接。</string>
     <string name="ui_the_remote_proxy_closed_reconnecting" formatted="false">远端代理连接已关闭，正在重新连接。</string>

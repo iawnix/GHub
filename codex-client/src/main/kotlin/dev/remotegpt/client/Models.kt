@@ -90,8 +90,11 @@ data class DynamicToolCallDetails(
     val success: Boolean? = null,
     val durationMs: Long? = null,
 ) {
-    val displayName get() = listOfNotNull(namespace?.takeIf { it.isNotBlank() }, tool).joinToString(".")
+    val displayName get() = qualifiedToolName(tool, namespace)
 }
+
+private fun qualifiedToolName(tool: String, namespace: String?): String =
+    listOfNotNull(namespace?.takeIf { it.isNotBlank() }, tool).joinToString(".")
 
 @Serializable
 data class TimelineItem(
@@ -129,6 +132,14 @@ data class ServerRequest(val epoch: String, val id: JsonElement, val method: Str
     val threadId get() = params.string("threadId").orEmpty()
     val supportedApproval get() = method in setOf("item/commandExecution/requestApproval", "item/fileChange/requestApproval")
     val userQuestions get() = if (method == "item/tool/requestUserInput") UserQuestions.parseRequest(params) else null
+    val isDynamicToolCall get() = method == "item/tool/call"
+    val dynamicToolName: String? get() {
+        if (!isDynamicToolCall) return null
+        val tool = (params["tool"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            ?.takeIf { it.isNotBlank() } ?: return null
+        val namespace = (params["namespace"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return qualifiedToolName(tool, namespace)
+    }
     val isBlocking get() = (params["isBlocking"] as? JsonPrimitive)?.booleanOrNull ?: true
     val command get() = params.string("command")
     val reason get() = params.string("reason")

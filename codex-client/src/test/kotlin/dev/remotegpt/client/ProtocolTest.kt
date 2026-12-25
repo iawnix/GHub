@@ -268,6 +268,26 @@ class ProtocolTest {
         assertFalse(t.sent.last().containsKey("result")); rpc.close()
     }
 
+    @Test fun `unsupported dynamic tools expose only their qualified name to the client`() = runTest {
+        val t = FixtureTransport(); val rpc = RpcClient(t); rpc.connect()
+        t.incoming("""{"id":78,"method":"item/tool/call","params":{"threadId":"thread","turnId":"turn","callId":"call","namespace":"desktop","tool":"choose","arguments":{"value":"private"}}}""")
+        val request = (rpc.events.receive() as RpcEvent.Request).request
+        assertTrue(request.isDynamicToolCall)
+        assertFalse(request.supportedApproval)
+        assertNull(request.userQuestions)
+        assertEquals("desktop.choose", request.dynamicToolName)
+        assertEquals("choose", request.copy(params = JsonObject(request.params - "namespace")).dynamicToolName)
+        assertNull(request.copy(params = JsonObject(request.params - "tool")).dynamicToolName)
+        assertNull(request.copy(method = "future/request").dynamicToolName)
+
+        rpc.rejectUnsupported(request)
+        assertEquals(JsonPrimitive(78), t.sent.last()["id"])
+        assertEquals(-32601, t.sent.last().obj("error")["code"]?.jsonPrimitive?.int)
+        assertFalse(t.sent.last().toString().contains("private"))
+        assertFalse(t.sent.last().containsKey("result"))
+        rpc.close()
+    }
+
     @Test fun `transport disconnection releases pending requests`() = runTest {
         val t = FixtureTransport(); val rpc = RpcClient(t); rpc.connect()
         val pending = async { runCatching { rpc.request("thread/read") } }
