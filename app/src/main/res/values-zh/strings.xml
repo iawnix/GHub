@@ -429,6 +429,7 @@
     <string name="ui_language">语言</string>
     <string name="ui_off">关闭</string>
     <string name="ui_archive_session">归档会话</string>
+    <string name="ui_show_archive_action">显示归档按钮</string>
     <string name="ui_model_default">模型默认</string>
     <string name="ui_uncertain_delivery">发送状态待确认，请核对会话历史，不要重复发送。</string>
     <string name="ui_thread_unavailable_detail">远端找不到此会话，可能创建未完成或记录已失效。手机上的草稿和缓存仍保留。</string>

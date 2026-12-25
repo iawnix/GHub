@@ -432,6 +432,7 @@
     <string name="ui_language">Language</string>
     <string name="ui_off">Off</string>
     <string name="ui_archive_session">Archive session</string>
+    <string name="ui_show_archive_action">Show archive action</string>
     <string name="ui_model_default">Model default</string>
     <string name="ui_uncertain_delivery">Delivery is unconfirmed. Check the session history before sending again.</string>
     <string name="ui_thread_unavailable_detail">This session was not found on the server. It may not have been created successfully. Local drafts and cached messages are preserved.</string>

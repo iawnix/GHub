@@ -58,6 +58,45 @@ class WorkbenchInteractionDeviceTest {
         compose.onNodeWithText("Session Project 5").assertIsDisplayed()
     }
 
+    @Test fun swipingASessionRevealsArchiveAndOnlyTappingItArchives() {
+        val project = ProjectProfile("/project", "Project")
+        val threads = listOf(
+            ThreadSummary("first", "First session", project.path, updatedAt = 2),
+            ThreadSummary("second", "Second session", project.path, updatedAt = 1),
+        )
+        var archived by mutableStateOf<List<String>>(emptyList())
+        compose.setContent { WorkbenchTheme {
+            val ws = HostWorkspace(connection = ConnectionStatus.ONLINE, projects = listOf(project),
+                selectedProject = project.path, threads = threads.filter { it.id !in archived })
+            Box(Modifier.height(400.dp)) {
+                ProjectsScreen(ws, {}, {}, {}, onArchive = { archived = archived + it })
+            }
+        } }
+        val first = compose.onNodeWithText("First session")
+        val second = compose.onNodeWithText("Second session")
+        val archive = compose.onNodeWithText(context.getString(R.string.ui_archive))
+
+        first.performTouchInput { swipeRight() }
+        archive.assertDoesNotExist()
+        first.performTouchInput { swipeLeft() }
+        first.assertIsDisplayed()
+        archive.assertIsDisplayed()
+        compose.runOnIdle { assertTrue(archived.isEmpty()) }
+
+        first.performTouchInput { swipeRight() }
+        archive.assertDoesNotExist()
+        first.performTouchInput { swipeLeft() }
+        compose.onNode(hasScrollAction()).performTouchInput { click(Offset(center.x, bottom - 4f)) }
+        archive.assertDoesNotExist()
+
+        first.performTouchInput { swipeLeft() }
+        second.performTouchInput { swipeLeft() }
+        archive.assertIsDisplayed().performTouchInput { click() }
+        compose.runOnIdle { assertEquals(listOf("second"), archived) }
+        first.assertIsDisplayed()
+        second.assertDoesNotExist()
+    }
+
     @Test fun multilineInputLeavesAllActionsBelowTextAtLargeFont() {
         var draft by mutableStateOf(Draft())
         compose.setContent { WorkbenchTheme {

@@ -4,6 +4,9 @@ package dev.remotegpt.app.ui
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.interaction.DragInteraction
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -11,6 +14,8 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -55,20 +60,39 @@ import dev.remotegpt.app.*
     var expanded by rememberSaveable { mutableStateOf(listOfNotNull(ws.selectedProject)) }
     var all by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var focusedProject by rememberSaveable { mutableStateOf<String?>(null) }
+    var revealedArchiveThread by remember { mutableStateOf<String?>(null) }
+    val onArchiveRevealChange: (String, Boolean) -> Unit = { thread, revealed ->
+        if (revealed) revealedArchiveThread = thread
+        else if (revealedArchiveThread == thread) revealedArchiveThread = null
+    }
     // Only direct expansion requests may reveal a project. Network updates never scroll.
     var revealProject by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(ws.selectedProject) {
         ws.selectedProject?.let { if (it !in expanded) expanded = expanded + it }
     }
     LaunchedEffect(list) {
-        list.interactionSource.interactions.collect { if (it is DragInteraction.Start) revealProject = null }
+        list.interactionSource.interactions.collect {
+            if (it is DragInteraction.Start) {
+                revealProject = null
+                revealedArchiveThread = null
+            }
+        }
     }
     androidx.compose.material3.pulltorefresh.PullToRefreshBox(isRefreshing = ws.loadingThreads, onRefresh = onRefresh,
         state = refresh, modifier = Modifier.fillMaxSize(), indicator = {
             PullToRefreshDefaults.Indicator(state = refresh, isRefreshing = ws.loadingThreads,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset))
         }) {
-        LazyColumn(Modifier.fillMaxSize().workbenchBackdropSource(), state = list,
+        LazyColumn(Modifier.fillMaxSize().workbenchBackdropSource().pointerInput(Unit) {
+            awaitEachGesture {
+                awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                if (waitForUpOrCancellation(PointerEventPass.Initial) != null) {
+                    // Let the row or archive button handle the tap before closing the action.
+                    awaitPointerEvent(PointerEventPass.Final)
+                    revealedArchiveThread = null
+                }
+            }
+        }, state = list,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = topInset + 8.dp, bottom = 8.dp)) {
             if (ws.archived) item(key = "control:archived") {
                 Surface(
@@ -169,6 +193,7 @@ import dev.remotegpt.app.*
                             Column(Modifier.animateContentSize(tween(Motion.EXPAND, easing = Motion.Standard))) {
                                 threads.take(4).forEachIndexed { index, thread -> key(thread.id) {
                                     ProjectThreadRow(ws, thread, onContinue, onArchive,
+                                        revealedArchiveThread == thread.id, onArchiveRevealChange,
                                         if (index == 0) Modifier.onSizeChanged { firstHeight = it.height } else Modifier)
                                 } }
                                 if (threads.isEmpty()) Text(tr(if (ws.nextThreads != null) R.string.ui_you_can_load_earlier_sessions else R.string.ui_no_sessions_yet),
@@ -181,7 +206,10 @@ import dev.remotegpt.app.*
                 if (open && project.path in all) {
                     items(threads.drop(4), key = { "thread:${it.id}" }) {
                         Box(Modifier.animateItem(fadeInSpec = tween(Motion.EXPAND), placementSpec = tween(Motion.EXPAND, easing = Motion.Standard),
-                            fadeOutSpec = tween(Motion.SHORT))) { ProjectThreadRow(ws, it, onContinue, onArchive) }
+                            fadeOutSpec = tween(Motion.SHORT))) {
+                            ProjectThreadRow(ws, it, onContinue, onArchive,
+                                revealedArchiveThread == it.id, onArchiveRevealChange)
+                        }
                     }
                 }
                 item(key = "project-actions:${project.path}") {
@@ -211,7 +239,8 @@ import dev.remotegpt.app.*
 }
 
 @Composable private fun ProjectThreadRow(ws: HostWorkspace, thread: ThreadSummary, onContinue: (String) -> Unit,
-    onArchive: (String) -> Unit, modifier: Modifier = Modifier) {
+    onArchive: (String) -> Unit, archiveRevealed: Boolean,
+    onArchiveRevealChange: (String, Boolean) -> Unit, modifier: Modifier = Modifier) {
     val unreadResult = ws.results[thread.id]?.unread == true
     val questions = ws.pendingQuestions.filter { it.request.threadId == thread.id }
     val waiting = ws.approvals.any { it.request.threadId == thread.id }
@@ -223,8 +252,11 @@ import dev.remotegpt.app.*
         ?.takeUnless { it == TaskStatus.COMPLETED && !unreadResult }
     SwipeArchiveRow(enabled = ws.connection == ConnectionStatus.ONLINE && !ws.archived &&
         !thread.archived && !active && !waiting && questions.isEmpty() && !archiving && !unavailable,
+        revealed = archiveRevealed, onRevealChange = { onArchiveRevealChange(thread.id, it) },
         onArchive = { onArchive(thread.id) }) {
-        Row(Modifier.fillMaxWidth().clickable(enabled = !archiving) { onContinue(thread.id) }.then(modifier).heightIn(min = 48.dp)
+        Row(Modifier.fillMaxWidth().clickable(enabled = !archiving) {
+            if (archiveRevealed) onArchiveRevealChange(thread.id, false) else onContinue(thread.id)
+        }.then(modifier).heightIn(min = 48.dp)
             .padding(start = ThreadIndent, end = 12.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(thread.title.ifBlank { tr(R.string.ui_new_session) }, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
