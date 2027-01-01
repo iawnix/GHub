@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -13,6 +14,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -122,9 +124,12 @@ internal class BackupActions(val plain: () -> Unit, val full: () -> Unit, val re
                     if (exporting) PasswordBox(second, R.string.backup_repeat) { second = it }
                 }
                 if (!exporting) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(checked = overwrite, onCheckedChange = { overwrite = it })
-                        Text(tr(R.string.backup_overwrite))
+                    Row(
+                        Modifier.fillMaxWidth().toggleable(value = overwrite, role = Role.Checkbox, onValueChange = { overwrite = it }),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = overwrite, onCheckedChange = null)
+                        Text(tr(R.string.backup_overwrite), modifier = Modifier.padding(start = 8.dp))
                     }
                     Text(tr(if (overwrite) R.string.backup_overwrite_hint else R.string.backup_merge_hint),
                         style = MaterialTheme.typography.bodySmall)

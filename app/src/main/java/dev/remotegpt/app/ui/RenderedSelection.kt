@@ -19,12 +19,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.*
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import dev.remotegpt.app.R
 import dev.remotegpt.app.tr
@@ -187,7 +189,7 @@ internal class ChatSelection {
     var drag by mutableStateOf<Offset?>(null)
     var handles by mutableStateOf<Pair<Offset?, Offset?>>(null to null)
         private set
-    val active get() = span != null
+    val active by derivedStateOf { span != null }
 
     fun attach(target: RenderedTarget) {
         targets += target
@@ -420,7 +422,8 @@ internal class ChatSelection {
     val report = LocalWorkbenchMessage.current
     val label = tr(R.string.chat_copy_selection)
     val menuWidth = 148.dp
-    val toolbarWidth = with(density) { menuWidth.roundToPx() }
+    val minToolbarWidth = with(density) { menuWidth.roundToPx() }
+    var toolbarWidth by remember { mutableIntStateOf(minToolbarWidth) }
     val gap = with(density) { 92.dp.toPx() }
     val margin = with(density) { 8.dp.roundToPx() }
     val x = (tip.x.roundToInt() - toolbarWidth / 2).coerceIn(margin, (width - toolbarWidth - margin).coerceAtLeast(margin))
@@ -430,16 +433,21 @@ internal class ChatSelection {
         else -> top
     }.coerceIn(top, maxOf(top, bottom - edge * 1.25f))
     Box(bounds) {
-        Surface(Modifier.offset { IntOffset(x, y.roundToInt()) }.width(menuWidth),
-            shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, shadowElevation = 5.dp) {
+        Surface(
+            Modifier.offset { IntOffset(x, y.roundToInt()) }
+                .widthIn(min = menuWidth, max = 260.dp)
+                .onSizeChanged { if (it.width > 0) toolbarWidth = it.width },
+            shape = MaterialTheme.shapes.large, tonalElevation = 6.dp, shadowElevation = 5.dp,
+        ) {
             Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                TextButton(modifier = Modifier.weight(1f).testTag("copy-rendered-selection"), onClick = {
+                TextButton(modifier = Modifier.widthIn(max = 204.dp).testTag("copy-rendered-selection"), onClick = {
                     val value = selection.copyText()
-                    if (value.length !in 1..MAX_CLIPBOARD_CHARS) report(tr(R.string.ui_copy_too_long))
+                    if (value.isEmpty()) selection.clear()
+                    else if (value.length > MAX_CLIPBOARD_CHARS) report(tr(R.string.ui_copy_too_long))
                     else runCatching {
                         context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText(label, value))
                     }.onSuccess { selection.clear() }.onFailure { report(tr(R.string.ui_copy_too_long)) }
-                }) { Text(label, maxLines = 1) }
+                }) { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                 IconButton(onClick = { selection.clear() }) { Icon(WorkbenchIcons.Close, tr(R.string.ui_close)) }
             }
         }

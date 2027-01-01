@@ -2620,6 +2620,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun attachRemote(file: RemoteFile) {
         val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: run { message(tr(R.string.ui_choose_a_session_first)); return }
+        if (s.workspace.observing(thread)) return
         val editId = s.draft.edit?.id
         updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments + Attachment(UUID.randomUUID().toString(), file.name, image = imageName(file.name), remotePath = file.path, state = "ready")) }
         selectTab(WorkspaceTab.SESSIONS)

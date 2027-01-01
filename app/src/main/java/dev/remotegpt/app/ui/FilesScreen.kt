@@ -126,7 +126,8 @@ import java.util.Locale
             else {
                 if (imageName(file.name)) SheetAction(tr(R.string.ui_preview_image), WorkbenchIcons.Image) { vm.previewImage(file.path); options = null }
                 if (editableTextCandidate(file)) SheetAction(tr(R.string.ui_edit_text), WorkbenchIcons.Edit) { vm.editFile(file.path); options = null }
-                if (ws.selectedThread != null) SheetAction(tr(R.string.ui_attach_to_this_session), WorkbenchIcons.AttachFile) { vm.attachRemote(file); options = null }
+                val selectedThread = ws.selectedThread
+                if (selectedThread != null && !ws.observing(selectedThread)) SheetAction(tr(R.string.ui_attach_to_this_session), WorkbenchIcons.AttachFile) { vm.attachRemote(file); options = null }
                 SheetAction(tr(R.string.ui_download_to_device), WorkbenchIcons.Download) { onDownload(file); options = null }
             }
         }

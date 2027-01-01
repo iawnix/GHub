@@ -18,6 +18,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -84,7 +85,8 @@ import kotlinx.coroutines.launch
             Column(Modifier.safeDrawingPadding().padding(horizontal = 16.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = close) { Icon(WorkbenchIcons.Close, tr(R.string.ui_close)) }
-                    Text(tr(R.string.chat_select_reply), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text(tr(R.string.chat_select_reply), modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
                     TextButton(onClick = { field.edit { selection = TextRange(0, length) } }) { Text(tr(R.string.chat_select_all)) }
                     CompositionLocalProvider(LocalWorkbenchMessage provides { message ->
                         scope.launch { snackbars.showSnackbar(message, withDismissAction = true) }

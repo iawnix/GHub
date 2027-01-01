@@ -113,6 +113,14 @@ private const val EXECUTION_PAGE_SIZE = 20
 internal fun TimelineItem.isRunningCommand(): Boolean =
     kind == "commandExecution" && itemTaskStatus(this) == TaskStatus.RUNNING
 
+private data class ExecutionMetrics(
+    val commands: Int,
+    val unknown: Boolean,
+    val failures: Int,
+    val status: TaskStatus,
+    val runningCommand: String?,
+)
+
 @Composable private fun ExecutionSummary(
     steps: List<TimelineItem>,
     active: Boolean,
@@ -130,17 +138,35 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
     var page by rememberSaveable { mutableIntStateOf(0) }
     val lastPage = (steps.size - 1).coerceAtLeast(0) / EXECUTION_PAGE_SIZE
     val currentPage = page.coerceAtMost(lastPage)
-    val commands = steps.count { it.kind == "commandExecution" }
-    val unknown = steps.any { it.kind !in knownTimelineKinds }
-    val failures = steps.count { it.failed }
-    val status = when {
-        active -> TaskStatus.RUNNING
-        failures > 0 || turnStatus == "failed" -> TaskStatus.FAILED
-        turnStatus == "interrupted" -> TaskStatus.INTERRUPTED
-        turnStatus == "unknown" -> TaskStatus.UNKNOWN
-        steps.all { itemTaskStatus(it) == TaskStatus.COMPLETED } -> TaskStatus.COMPLETED
-        else -> TaskStatus.UNKNOWN
+    val metrics = remember(steps, active, turnStatus) {
+        var commands = 0
+        var unknown = false
+        var failures = 0
+        var allCompleted = true
+        var runningCommand: String? = null
+        for (step in steps) {
+            if (step.kind == "commandExecution") commands++
+            if (step.kind !in knownTimelineKinds) unknown = true
+            if (step.failed) failures++
+            if (allCompleted && itemTaskStatus(step) != TaskStatus.COMPLETED) allCompleted = false
+            if (active && step.isRunningCommand()) {
+                runningCommand = step.commandExecution?.command?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+            }
+        }
+        val status = when {
+            active -> TaskStatus.RUNNING
+            failures > 0 || turnStatus == "failed" -> TaskStatus.FAILED
+            turnStatus == "interrupted" -> TaskStatus.INTERRUPTED
+            turnStatus == "unknown" -> TaskStatus.UNKNOWN
+            allCompleted -> TaskStatus.COMPLETED
+            else -> TaskStatus.UNKNOWN
+        }
+        ExecutionMetrics(commands, unknown, failures, status, runningCommand)
     }
+    val commands = metrics.commands
+    val unknown = metrics.unknown
+    val failures = metrics.failures
+    val status = metrics.status
     val summary = when {
         failures > 0 -> trq(R.plurals.ui_failed_operations_count, failures)
         active -> tr(R.string.ui_output_receiving)
@@ -154,8 +180,7 @@ internal fun TimelineItem.isRunningCommand(): Boolean =
         else -> trq(R.plurals.ui_events_count, steps.size)
     }
     // While a turn runs, the command in flight says more than event counts do.
-    val runningCommand = if (!active) null else steps.lastOrNull { it.isRunningCommand() }
-        ?.commandExecution?.command?.lineSequence()?.firstOrNull { it.isNotBlank() }?.trim()
+    val runningCommand = metrics.runningCommand
     Surface(
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shape = MaterialTheme.shapes.medium,

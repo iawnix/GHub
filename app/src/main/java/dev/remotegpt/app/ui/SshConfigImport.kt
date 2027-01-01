@@ -56,7 +56,9 @@ internal suspend fun linkIdentityFiles(
         val nameColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DISPLAY_NAME)
         val typeColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_MIME_TYPE)
         val idColumn = cursor.getColumnIndexOrThrow(Document.COLUMN_DOCUMENT_ID)
+        var seen = 0
         while (cursor.moveToNext()) {
+            require(++seen <= 4096)
             val name = cursor.getString(nameColumn) ?: continue
             if (name !in names) continue
             val id = cursor.getString(idColumn)
@@ -282,8 +284,9 @@ private fun SshEndpoint.importLabel(defaultUser: String): String {
         confirmButton = {
             Column(horizontalAlignment = Alignment.End) {
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                val validUsername = username.trim().let { it.isNotEmpty() && it.none { c -> c.isWhitespace() || c.isISOControl() } }
                 TextButton(enabled = !linking && pending == null && selected.isNotEmpty() &&
-                    (!reviewing || !missingUser || username.isNotBlank()), onClick = {
+                    (!reviewing || !missingUser || validUsername), onClick = {
                     if (!reviewing) reviewing = true
                     else if (!config.fitsCredentialBudget(selected, credentials, username)) error = tr(R.string.ssh_config_key_limit)
                     else submit(selected, credentials.filterKeys { it in paths }, username.trim())
