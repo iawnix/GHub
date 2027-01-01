@@ -59,35 +59,39 @@ import dev.remotegpt.client.*
     val markdownParsers = remember { mutableMapOf<String, ChatMarkdownParser>() }
     val parsedCache = remember { mutableMapOf<String, Pair<String, List<PreparsedMarkdownBlock>>>() }
     var markdownBlocks by remember { mutableStateOf<Map<String, List<PreparsedMarkdownBlock>>>(emptyMap()) }
-    LaunchedEffect(assistantItems) {
-        val activeKeys = assistantItems.mapTo(HashSet()) { it.identityKey }
-        markdownParsers.keys.retainAll(activeKeys)
-        parsedCache.keys.retainAll(activeKeys)
-        val toParse = assistantItems.mapNotNull { item ->
-            if (parsedCache[item.identityKey]?.first == item.text) null
-            else Triple(item.identityKey, item.text, markdownParsers.getOrPut(item.identityKey) { ChatMarkdownParser() })
-        }
-        if (toParse.isNotEmpty()) {
-            val freshlyParsed = withContext(Dispatchers.Default) {
-                toParse.map { (key, text, parser) ->
-                    val blocks = try {
-                        val result = parser.parse(text)
-                        (result.node as ChatMarkdownRoot).blocks.map { block ->
-                            PreparsedMarkdownBlock(block, result.referenceLinkHandler)
+    val latestAssistantItems by rememberUpdatedState(assistantItems)
+    LaunchedEffect(thread) {
+        // Conflate streaming deltas so rapid token arrivals do not cancel and starve in-flight Markdown parses.
+        snapshotFlow { latestAssistantItems }.conflate().collect { items ->
+            val activeKeys = items.mapTo(HashSet()) { it.identityKey }
+            markdownParsers.keys.retainAll(activeKeys)
+            parsedCache.keys.retainAll(activeKeys)
+            val toParse = items.mapNotNull { item ->
+                if (parsedCache[item.identityKey]?.first == item.text) null
+                else Triple(item.identityKey, item.text, markdownParsers.getOrPut(item.identityKey) { ChatMarkdownParser() })
+            }
+            if (toParse.isNotEmpty()) {
+                val freshlyParsed = withContext(Dispatchers.Default) {
+                    toParse.map { (key, text, parser) ->
+                        val blocks = try {
+                            val result = parser.parse(text)
+                            (result.node as ChatMarkdownRoot).blocks.map { block ->
+                                PreparsedMarkdownBlock(block, result.referenceLinkHandler)
+                            }
+                        } catch (_: Exception) {
+                            emptyList()
                         }
-                    } catch (_: Exception) {
-                        emptyList()
+                        Triple(key, text, blocks)
                     }
-                    Triple(key, text, blocks)
+                }
+                for ((key, text, blocks) in freshlyParsed) {
+                    parsedCache[key] = text to blocks
                 }
             }
-            for ((key, text, blocks) in freshlyParsed) {
-                parsedCache[key] = text to blocks
-            }
-        }
-        markdownBlocks = buildMap(assistantItems.size) {
-            for (item in assistantItems) {
-                put(item.identityKey, parsedCache[item.identityKey]?.second.orEmpty())
+            markdownBlocks = buildMap(items.size) {
+                for (item in items) {
+                    put(item.identityKey, parsedCache[item.identityKey]?.second.orEmpty())
+                }
             }
         }
     }

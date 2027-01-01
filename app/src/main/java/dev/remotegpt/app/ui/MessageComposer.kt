@@ -23,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.shadow
@@ -396,8 +397,8 @@ internal fun permissionSummaryText(permissions: dev.remotegpt.app.PermissionSett
 }
 
 @Composable internal fun PermissionPickerSheet(current: dev.remotegpt.app.PermissionSettings, onApply: (String, String) -> Unit, onDismiss: () -> Unit) {
-    var approval by remember(current) { mutableStateOf(current.approval) }
-    var sandbox by remember(current) { mutableStateOf(current.sandbox) }
+    var approval by rememberSaveable { mutableStateOf(current.approval) }
+    var sandbox by rememberSaveable { mutableStateOf(current.sandbox) }
     var confirmDanger by remember { mutableStateOf(false) }
     val newlyDangerous = (sandbox == "danger-full-access" && current.sandbox != "danger-full-access") ||
         (approval == "never" && current.approval != "never")

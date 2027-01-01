@@ -247,6 +247,10 @@ import java.util.UUID
                     )
                 }
             } else {
+                val observerOwnsOfflineNotice = state.tab == WorkspaceTab.SESSIONS &&
+                    state.thread?.id?.let { state.workspace.observing(it) } == true &&
+                    state.workspace.connection == ConnectionStatus.OFFLINE &&
+                    !state.workspace.needsBootstrap && state.workspace.error == null
                 if (state.tab != WorkspaceTab.TERMINAL && state.workspace.connection.recovering) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         ConnectionNotice(
@@ -258,7 +262,7 @@ import java.util.UUID
                             onAction = vm::connect,
                         )
                     }
-                } else if (state.tab != WorkspaceTab.TERMINAL && state.workspace.connection != ConnectionStatus.ONLINE) {
+                } else if (state.tab != WorkspaceTab.TERMINAL && state.workspace.connection != ConnectionStatus.ONLINE && !observerOwnsOfflineNotice) {
                     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                         ConnectionNotice(
                             status = state.workspace.connection,

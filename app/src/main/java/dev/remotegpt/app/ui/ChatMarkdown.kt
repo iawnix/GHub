@@ -120,10 +120,12 @@ private val sessionReference = Regex(
     source: String, node: ASTNode, style: TextStyle, heading: Boolean = false, row: Int? = null,
 ) {
     val settings = annotatorSettings()
-    val annotated = buildAnnotatedString {
-        pushStyle(style.toSpanStyle())
-        buildMarkdownAnnotatedString(content = source, node = node, annotatorSettings = settings)
-        pop()
+    val annotated = remember(source, node, style, settings) {
+        buildAnnotatedString {
+            pushStyle(style.toSpanStyle())
+            buildMarkdownAnnotatedString(content = source, node = node, annotatorSettings = settings)
+            pop()
+        }
     }
     val syntax = sessionColors()
     val text = remember(annotated, syntax) {

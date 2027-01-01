@@ -124,9 +124,17 @@ import kotlinx.coroutines.*
         if (issue != null) {
             // Build the hop hierarchy so Back and Remove both return to its list.
             if (issue.section == HostEditorSection.JUMP || issue.section == HostEditorSection.JUMP_AUTH) {
-                if (section != HostEditorSection.JUMPS) navigate(HostEditorSection.JUMPS)
-                navigate(HostEditorSection.JUMP, issue.endpointId)
-                if (issue.section == HostEditorSection.JUMP_AUTH) navigate(HostEditorSection.JUMP_AUTH, issue.endpointId)
+                if (section != issue.section || editor.jumpId != issue.endpointId) {
+                    if (section == HostEditorSection.JUMP_AUTH && issue.section == HostEditorSection.JUMP && editor.jumpId == issue.endpointId) {
+                        editor.goBack()
+                    } else {
+                        if (section !in setOf(HostEditorSection.JUMPS, HostEditorSection.JUMP, HostEditorSection.JUMP_AUTH)) {
+                            navigate(HostEditorSection.JUMPS)
+                        }
+                        navigate(HostEditorSection.JUMP, issue.endpointId)
+                        if (issue.section == HostEditorSection.JUMP_AUTH) navigate(HostEditorSection.JUMP_AUTH, issue.endpointId)
+                    }
+                }
             } else if (!(overviewOnly && issue.section == HostEditorSection.PORT)) {
                 navigate(issue.section)
             }

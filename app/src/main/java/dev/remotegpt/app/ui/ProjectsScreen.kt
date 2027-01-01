@@ -91,6 +91,7 @@ import dev.remotegpt.app.*
             PullToRefreshDefaults.Indicator(state = refresh, isRefreshing = ws.loadingThreads,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = topInset))
         }) {
+        val threadsById = remember(ws.threads) { ws.threads.associateBy { it.id } }
         LazyColumn(Modifier.fillMaxSize().workbenchBackdropSource().pointerInput(Unit) {
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
@@ -145,11 +146,12 @@ import dev.remotegpt.app.*
             }
             projectEntries.forEachIndexed { projectIndex, (project, threads) ->
                 val open = project.path in expanded
+                val threadIds = threads.mapTo(HashSet(threads.size)) { it.id }
                 val unread = threads.count { ws.results[it.id]?.unread == true }
                 val running = threads.count { ws.results[it.id]?.status == "inProgress" || it.status == "active" }
                 val failures = threads.count { ws.results[it.id]?.status == "failed" }
-                val blockingQuestions = ws.pendingQuestions.count { it.request.isBlocking && it.request.threadId in threads.map { thread -> thread.id } }
-                val approvals = ws.approvals.count { pending -> pending.request.threadId in threads.map { it.id } || pending.request.workingDirectory?.let(::projectPath) == project.path }
+                val blockingQuestions = ws.pendingQuestions.count { it.request.isBlocking && it.request.threadId in threadIds }
+                val approvals = ws.approvals.count { pending -> pending.request.threadId in threadIds || pending.request.workingDirectory?.let(::projectPath) == project.path }
                 item(key = "project:${project.path}") {
                     val visibility = remember { MutableTransitionState(open) }
                     visibility.targetState = open
@@ -212,7 +214,7 @@ import dev.remotegpt.app.*
                             // An archived or new session closes or opens its gap instead of jumping.
                             Column(Modifier.animateContentSize(tween(Motion.EXPAND, easing = Motion.Standard))) {
                                 threads.take(4).forEachIndexed { index, thread -> key(thread.id) {
-                                    ProjectThreadRow(ws, thread, onContinue, onArchive,
+                                    ProjectThreadRow(ws, thread, threadsById, onContinue, onArchive,
                                         revealedArchiveThread == thread.id, onArchiveRevealChange,
                                         if (index == 0) Modifier.onSizeChanged { firstHeight = it.height } else Modifier)
                                 } }
@@ -227,7 +229,7 @@ import dev.remotegpt.app.*
                     items(threads.drop(4), key = { "thread:${it.id}" }) {
                         Box(Modifier.animateItem(fadeInSpec = tween(Motion.EXPAND), placementSpec = tween(Motion.EXPAND, easing = Motion.Standard),
                             fadeOutSpec = tween(Motion.SHORT))) {
-                            ProjectThreadRow(ws, it, onContinue, onArchive,
+                            ProjectThreadRow(ws, it, threadsById, onContinue, onArchive,
                                 revealedArchiveThread == it.id, onArchiveRevealChange)
                         }
                     }
@@ -237,11 +239,13 @@ import dev.remotegpt.app.*
                     visibility.targetState = open
                     Disclosure(visibility) {
                         Row(Modifier.fillMaxWidth().padding(start = ThreadIndent - 12.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = { onCreate(project.path) }, enabled = ws.creatingThreadCwd == null && project.path.startsWith('/')) {
-                                if (ws.creatingThreadCwd == project.path) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                                else Icon(WorkbenchIcons.Add, null, Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (ws.creatingThreadCwd == project.path) tr(R.string.ui_creating) else tr(R.string.ui_new_session), style = MaterialTheme.typography.labelMedium)
+                            if (!ws.archived) {
+                                TextButton(onClick = { onCreate(project.path) }, enabled = ws.creatingThreadCwd == null && project.path.startsWith('/')) {
+                                    if (ws.creatingThreadCwd == project.path) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                                    else Icon(WorkbenchIcons.Add, null, Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(if (ws.creatingThreadCwd == project.path) tr(R.string.ui_creating) else tr(R.string.ui_new_session), style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                             Spacer(Modifier.weight(1f))
                             if (threads.size > 4) {
@@ -268,8 +272,8 @@ import dev.remotegpt.app.*
     }
 }
 
-@Composable private fun ProjectThreadRow(ws: HostWorkspace, thread: ThreadSummary, onContinue: (String) -> Unit,
-    onArchive: (String) -> Unit, archiveRevealed: Boolean,
+@Composable private fun ProjectThreadRow(ws: HostWorkspace, thread: ThreadSummary, threadsById: Map<String, ThreadSummary>,
+    onContinue: (String) -> Unit, onArchive: (String) -> Unit, archiveRevealed: Boolean,
     onArchiveRevealChange: (String, Boolean) -> Unit, modifier: Modifier = Modifier) {
     val unreadResult = ws.results[thread.id]?.unread == true
     val questions = ws.pendingQuestions.filter { it.request.threadId == thread.id }
@@ -291,7 +295,7 @@ import dev.remotegpt.app.*
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(thread.title.ifBlank { tr(R.string.ui_new_session) }, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 thread.forkSourceId(ws.projectThreads)?.let { sourceId ->
-                    val source = ws.threads.firstOrNull { it.id == sourceId } ?: ws.projectThreads[sourceId]
+                    val source = threadsById[sourceId] ?: ws.projectThreads[sourceId]
                     val sourceTitle = source?.title?.takeIf { it.isNotBlank() }
                     Text(if (sourceTitle == null) tr(R.string.ui_forked_session) else tr(R.string.ui_forked_from, sourceTitle),
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant,

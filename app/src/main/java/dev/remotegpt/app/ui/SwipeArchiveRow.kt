@@ -57,11 +57,12 @@ fun SwipeArchiveRow(
         if (swipe.targetValue != target || swipe.settledValue != target) swipe.animateTo(target)
     }
     val actionAvailable = enabled && revealed && swipe.settledValue == ArchiveAction.Revealed
-    val revealKey = if (LocalLayoutDirection.current == LayoutDirection.Ltr) Key.DirectionLeft else Key.DirectionRight
-    val hideKey = if (revealKey == Key.DirectionLeft) Key.DirectionRight else Key.DirectionLeft
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val revealKey = if (isRtl) Key.DirectionRight else Key.DirectionLeft
+    val hideKey = if (isRtl) Key.DirectionLeft else Key.DirectionRight
     val haptic = rememberHaptic()
     Box(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.small)
-        .anchoredDraggable(swipe, Orientation.Horizontal, enabled = enabled)
+        .anchoredDraggable(state = swipe, reverseDirection = isRtl, orientation = Orientation.Horizontal, enabled = enabled)
         .onPreviewKeyEvent { event ->
             when {
                 event.type != KeyEventType.KeyDown || !enabled -> false
