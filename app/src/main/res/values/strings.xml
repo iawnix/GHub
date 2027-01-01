@@ -457,7 +457,7 @@
     <string name="ui_uncertain_delivery">Delivery is unconfirmed. Check the session history before sending again.</string>
     <string name="ui_thread_unavailable_detail">This session was not found on the server. It may not have been created successfully. Local drafts and cached messages are preserved.</string>
     <string name="ui_session_active_on_another_client">Session in use by another client</string>
-    <string name="ui_thread_active_writer">This session is running on your computer or another client. Wait for it to finish or close it there, then try again.</string>
+    <string name="ui_thread_active_writer">Another client has write access. You can still read saved messages.</string>
     <string name="task_running">Running</string>
     <string name="task_completed">Completed</string>
     <string name="task_failed">Failed</string>

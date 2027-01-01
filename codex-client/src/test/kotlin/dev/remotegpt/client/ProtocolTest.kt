@@ -63,6 +63,58 @@ class ProtocolTest {
         rpc.close()
     }
 
+    @Test fun `saved history refreshes the latest turn without resuming or writing`() = runTest {
+        val transport = FixtureTransport()
+        RpcClient(transport).use { rpc ->
+            rpc.connect()
+            val api = CodexApi(rpc)
+            fun page(vararg ids: String) = buildJsonObject {
+                put("nextCursor", "older")
+                putJsonArray("data") { ids.forEach { id -> addJsonObject {
+                    put("id", id); put("status", "completed")
+                    putJsonArray("items") { addJsonObject {
+                        put("id", "reply"); put("type", "agentMessage"); put("text", "Updated $id")
+                    } }
+                } } }
+            }
+            suspend fun respond(limit: Int, data: JsonObject, cursor: String? = null) {
+                yield()
+                val request = transport.sent.last()
+                assertEquals("thread/turns/list", request.string("method"))
+                val params = request.obj("params")
+                assertEquals("locked", params.string("threadId"))
+                assertEquals("full", params.string("itemsView"))
+                assertEquals("desc", params.string("sortDirection"))
+                assertEquals(limit.toString(), params.string("limit"))
+                assertEquals(cursor, params.string("cursor"))
+                transport.respond(request, data)
+            }
+            var current = Conversation("locked")
+            val first = async { api.savedHistory("locked", current, append = false, polling = false) }
+            respond(20, page("b", "a"))
+            current = Timeline.history("locked", first.await())
+            current = current.copy(items = current.items.map { it.copy(text = "cached") })
+            val same = async { api.savedHistory("locked", current, append = false, polling = true) }
+            respond(1, page("b"))
+            current = Timeline.refresh(current, current, Timeline.history("locked", same.await()))
+            assertEquals(listOf("cached", "Updated b"), current.items.map { it.text })
+            val changed = async { api.savedHistory("locked", current, append = false, polling = true) }
+            respond(1, page("d"))
+            respond(20, page("d", "c", "b"))
+            current = Timeline.refresh(current, current, Timeline.history("locked", changed.await()))
+            assertEquals(listOf("a", "b", "c", "d"), current.items.map { it.turnId })
+            val more = async { api.savedHistory("locked", current, append = true, polling = false) }
+            respond(20, page("start"), "older")
+            assertEquals("start", Timeline.older(current, Timeline.history("locked", more.await())).items.first().turnId)
+            for (incomplete in listOf(jsonObject(), page(), jsonObject("data" to JsonArray(listOf(jsonObject("id" to str("d"))))))) {
+                val failed = async { runCatching { api.savedHistory("locked", current, append = false, polling = false) } }
+                respond(20, incomplete)
+                assertIs<IllegalStateException>(failed.await().exceptionOrNull())
+            }
+            assertEquals(List(8) { "thread/turns/list" }, transport.sent.drop(2).map { it.string("method") })
+        }
+    }
+
     @Test fun `writer errors are recognized without matching unrelated RPC failures`() {
         assertTrue(RpcException(-32600, "thread a-123 already has an active writer", "thread/resume").isThreadWriterConflict())
         assertTrue(RpcException(-32603, "thread-store conflict: thread a-123 already has an active writer", "turn/start").isThreadWriterConflict())

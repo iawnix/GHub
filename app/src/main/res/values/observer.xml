@@ -1,0 +1,10 @@
+<resources>
+    <string name="observer_label">Read only</string>
+    <string name="observer_detail">Another client has write access. Saved messages may lag behind.</string>
+    <string name="observer_sync_failed">Refresh failed. Showing saved messages. We will retry automatically.</string>
+    <string name="observer_offline">Offline. Saved messages may be out of date.</string>
+    <string name="observer_retry_write">Retry write access</string>
+    <string name="observer_empty">No saved messages are available here yet.</string>
+    <string name="observer_retry_failed">Could not restore write access. Still in read-only mode.</string>
+    <string name="observer_still_busy">Another client still has write access. Staying in read-only mode.</string>
+</resources>

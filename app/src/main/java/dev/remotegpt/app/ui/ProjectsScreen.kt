@@ -281,7 +281,7 @@ import dev.remotegpt.app.*
     val status = if (unavailable) null else taskStatus(ws.results[thread.id]?.status, active, waiting, questions.any { it.request.isBlocking })
         ?.takeUnless { it == TaskStatus.COMPLETED && !unreadResult }
     SwipeArchiveRow(enabled = ws.connection == ConnectionStatus.ONLINE && !ws.archived &&
-        !thread.archived && !active && !waiting && questions.isEmpty() && !archiving && !unavailable,
+        !thread.archived && !active && !waiting && questions.isEmpty() && !archiving && !unavailable && !ws.observing(thread.id),
         revealed = archiveRevealed, onRevealChange = { onArchiveRevealChange(thread.id, it) },
         onArchive = { onArchive(thread.id) }) {
         Row(Modifier.fillMaxWidth().clickable(enabled = !archiving) {

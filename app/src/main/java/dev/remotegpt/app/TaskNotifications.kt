@@ -34,7 +34,8 @@ internal sealed interface TaskNotice {
     }
 
     data class Attention(val host: String, val thread: String, val title: String, val hostName: String,
-        val requestKey: String, val stableId: String, val question: Boolean, val detail: String?,
+        /** Null after reconnect if the request cannot be replayed because the thread is read-only. */
+        val requestKey: String?, val stableId: String, val question: Boolean, val detail: String?,
         /** A replay of an already announced request (for example after a reconnect): refresh without alerting. */
         val silent: Boolean,
         /** Only allow direct notification approval for short single-line commands without write/network escalation. */
@@ -73,8 +74,8 @@ internal class TaskNotificationTracker {
     private val results = mutableMapOf<String, String>()
     /** Attention tags already seen (posted, or shown in-app while foreground). */
     private val knownAttention = mutableMapOf<String, String>() // tag -> thread
-    /** Attention tags currently in the tray -> request key their actions target. */
-    private val postedAttention = mutableMapOf<String, String>()
+    /** Refresh a posted action silently if its request key or write access changes. */
+    private val postedAttention = mutableMapOf<String, Pair<String?, Boolean>>()
 
     fun update(state: WorkbenchState, foreground: Boolean): List<TaskNotice> {
         val notices = mutableListOf<TaskNotice>()
@@ -125,7 +126,8 @@ internal class TaskNotificationTracker {
                 val inView = viewing && ws.selectedThread == thread
                 val notice = TaskNotice.Attention(host, thread, title(thread), hostName, request.key, stableId,
                     question, requestDetail(request, question), silent = tag in knownAttention,
-                    canApproveDirectly = canApproveDirectly(request, question))
+                    canApproveDirectly = !ws.observing(thread) && canApproveDirectly(request, question))
+                val action = request.key to notice.canApproveDirectly
                 when {
                     inView -> {
                         knownAttention[tag] = thread
@@ -133,10 +135,10 @@ internal class TaskNotificationTracker {
                     }
                     tag !in knownAttention -> {
                         knownAttention[tag] = thread
-                        if (!foreground) { postedAttention[tag] = request.key; notices += notice }
+                        if (!foreground) { postedAttention[tag] = action; notices += notice }
                     }
-                    postedAttention[tag]?.let { it != request.key } == true -> {
-                        postedAttention[tag] = request.key
+                    postedAttention[tag]?.let { it != action } == true -> {
+                        postedAttention[tag] = action
                         notices += notice
                     }
                 }
@@ -145,6 +147,20 @@ internal class TaskNotificationTracker {
             // replay/history events have been applied, not merely when the transport is online.
             if (ws.connection == ConnectionStatus.ONLINE) {
                 val prefix = TaskNotice.attentionTag(host, "")
+                // There is no replay on this connection when another client holds the writer.
+                // Replace obsolete notification actions without keeping the old command or request key.
+                for ((tag, thread) in knownAttention) {
+                    if (!tag.startsWith(prefix) || tag in currentTags || thread !in ws.attentionSyncingThreads ||
+                        !ws.observing(thread) || tag !in postedAttention) continue
+                    if (viewing && ws.selectedThread == thread) {
+                        postedAttention.remove(tag)
+                        notices += TaskNotice.Dismiss(tag)
+                    } else if (postedAttention[tag]?.first != null) {
+                        postedAttention[tag] = null to false
+                        notices += TaskNotice.Attention(host, thread, title(thread), hostName, null, tag.removePrefix(prefix),
+                            question = false, detail = null, silent = true, canApproveDirectly = false)
+                    }
+                }
                 knownAttention.filter { (tag, thread) -> tag.startsWith(prefix) && tag !in currentTags &&
                     thread !in ws.attentionSyncingThreads }.keys.toList().forEach { tag ->
                     knownAttention -= tag
@@ -235,6 +251,13 @@ internal class TaskNotifier(private val context: Context) {
     }
 
     internal fun attention(notice: TaskNotice.Attention): android.app.Notification {
+        if (notice.requestKey == null) {
+            val text = tr(R.string.observer_detail)
+            return base(CHANNEL_ATTENTION, notice.tag, notice.host, notice.thread, notice.hostName)
+                .setContentTitle(notice.title.ifBlank { tr(R.string.ui_session_active_on_another_client) })
+                .setContentText(text).setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setPublicVersion(publicVersion(CHANNEL_ATTENTION, text)).setSilent(true).build()
+        }
         val title = tr(if (notice.question) R.string.notify_question_title else R.string.notify_approval_title,
             notice.title.ifBlank { tr(R.string.notify_session_fallback) })
         val fallback = tr(if (notice.question) R.string.notify_question_fallback else R.string.notify_approval_fallback)

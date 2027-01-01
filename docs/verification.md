@@ -46,7 +46,7 @@ python3 scripts/test_fixture_safety.py    # 测试环境与清理选择器检查
 | 仅 Codex daemon | 退出测试桌面连接并用 `codex app-server daemon bootstrap` 启动常驻服务。在主机用 `codex --remote unix://` 创建测试会话。GHub 应能连接并打开该会话。 |
 | 默认 Socket 空闲 | 关闭测试桌面连接与测试 daemon。GHub 首次连接时应提供配置入口。确认一次后应执行 bootstrap 并自动重连。 |
 | 自定义 Socket | 在可丢弃主机上用 `codex app-server --listen unix:///absolute/path/to/app-server.sock` 启动独立监听，在 GHub 填入同一个绝对路径。核对 GHub 接入指定服务，并确认把路径改成不存在的地址时会提示检查该路径。 |
-| 会话写入冲突 | 在测试用户的两个 App Server 进程间共用会话库，使用不同的 Socket。让其中一个持有测试会话的写入权，再让 GHub 连另一个 Socket 并打开同一会话。服务端返回写入冲突时，GHub 应提示等待或关闭持有者。连接应保持在线，释放写入权后可手动重试。 |
+| 会话写入冲突 | 在测试用户的两个 App Server 进程间共用会话库，使用不同的 Socket。让其中一个持有测试会话的写入权，再让 GHub 连另一个 Socket 并打开同一会话。确认 GHub 保持在线并显示「只读浏览」。让持有者继续保存消息，检查前台刷新及加载更早记录。切换会话、重连、点刷新图标都应保持只读，不发送草稿或队列，不停止任务、不处理审批。点「重试读写」应仍提示占用。由持有者正常释放写入权后再次点「重试读写」，确认恢复输入框、原草稿及最新消息。 |
 
 如需检查启动竞争，在 GHub 显示配置入口后先让另一个 App Server 建立默认监听，再确认配置。预期 GHub 在有限次数的探测内复用现在的服务，或给出 Socket 已占用的提示。若设置完成后始终无法探测到监听，应显示服务仍不可达，保留手动重试。记录测试版本、实际 Socket、`daemon version` 结果和 GHub 的最终状态。真实 ChatGPT 桌面端场景需要单独完成并记录。
 

@@ -2,7 +2,8 @@ package dev.remotegpt.app
 
 /** Connection-local deadlines. Push supplies state; reads are bounded reconciliation. */
 internal class SessionPollSchedule {
-    data class Target(val id: String, val selected: Boolean = false, val active: Boolean = false, val subscribed: Boolean = false)
+    data class Target(val id: String, val selected: Boolean = false, val active: Boolean = false, val subscribed: Boolean = false,
+        val observing: Boolean = false)
     private data class Entry(var checked: Long? = null, var idleChecks: Int = 0, var failures: Int = 0,
         var retryAt: Long? = null, var hintAt: Long? = null)
     private var idleBatchAt = Long.MIN_VALUE
@@ -35,6 +36,7 @@ internal class SessionPollSchedule {
         e.hintAt?.let { return it }
         val interval = when {
             !foreground -> if (target.active) 30_000L else 60_000L
+            target.selected && target.observing -> 6_000L
             target.active -> if (target.subscribed) 15_000L else 5_000L
             e.idleChecks >= 2 -> 60_000L
             else -> 30_000L

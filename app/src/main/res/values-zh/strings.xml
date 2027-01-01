@@ -453,7 +453,7 @@
     <string name="ui_uncertain_delivery">发送状态待确认，请核对会话历史，不要重复发送。</string>
     <string name="ui_thread_unavailable_detail">远端找不到此会话，可能创建未完成或记录已失效。手机上的草稿和缓存仍保留。</string>
     <string name="ui_session_active_on_another_client">会话正在其他客户端使用</string>
-    <string name="ui_thread_active_writer">该会话正在电脑端或其他客户端运行，请等它结束或关闭后再试。</string>
+    <string name="ui_thread_active_writer">其他客户端持有写入权限，仍可只读浏览已保存的消息。</string>
     <string name="task_running">运行中</string>
     <string name="task_completed">已完成</string>
     <string name="task_failed">执行失败</string>

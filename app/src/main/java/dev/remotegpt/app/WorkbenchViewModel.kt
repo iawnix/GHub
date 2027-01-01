@@ -42,6 +42,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val persistedThreads = mutableMapOf<String, ThreadSummary>()
         val polls = SessionPollSchedule()
         val sessions = SessionSync()
+        val localQueue = LocalQueue(sessions)
         val currentReads = Semaphore(1)
         val activeReads = Semaphore(2)
         val idleReads = Semaphore(2)
@@ -264,6 +265,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun selectTab(tab: WorkspaceTab) {
         if (state.value.workspace.selectedProject == null) return
         mutable.update { it.copy(tab = tab) }
+        if (tab == WorkspaceTab.SESSIONS) state.value.activeHost?.let(::wakeObserver)
         if (tab == WorkspaceTab.FILES && state.value.workspace.files.isEmpty()) listFiles()
     }
 
@@ -450,7 +452,19 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun theme(value: String) { launchStorage { app.settings.theme(value) } }
     fun terminalFontSize(value: Float) { launchStorage { app.settings.terminalFontSize(value) } }
     fun terminalExtraKeys(value: Boolean) { launchStorage { app.settings.terminalExtraKeys(value) } }
-    fun selectHost(id: String) { mutable.update { it.copy(activeHost = id, tab = WorkspaceTab.SESSIONS) }; launchStorage { app.settings.activeHost(id) } }
+    fun selectHost(id: String) {
+        mutable.update { it.copy(activeHost = id, tab = WorkspaceTab.SESSIONS) }
+        wakeObserver(id)
+        launchStorage { app.settings.activeHost(id) }
+    }
+
+    private fun wakeObserver(host: String) {
+        val rt = runtimes[host] ?: return
+        val thread = ui(host).selectedThread ?: return
+        if (!ui(host).observing(thread) || !state.value.chatVisible(host, foreground)) return
+        rt.polls.hint(thread, SystemClock.elapsedRealtime(), immediate = true)
+        rt.syncWake.trySend(Unit)
+    }
 
     fun saveProfile(profile: HostProfile, credentials: Map<String, Credential>, onSaved: (Boolean) -> Unit = {}) = viewModelScope.launch {
         try {
@@ -719,7 +733,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         resultMonitors.remove(host)?.cancel()
         rt.rateLimitsRead?.cancel()
         rt.rpc.invalidate()
-        update(host) { it.copy(attentionSyncingThreads = attentionThreads(it), stoppingTurns = emptyMap(),
+        update(host) { it.copy(attentionSyncingThreads = attentionThreads(it), stoppingTurns = emptyMap(), historySyncingThreads = emptySet(),
             approvals = emptyList(), pendingQuestions = emptyList(), loadingHistory = false, loadingThreads = false,
             account = "", accountPlanType = null, accountRateLimits = null, loadingAccountRateLimits = false) }
         // Keep the SSH transport for SFTP/terminal while only the Codex proxy
@@ -930,7 +944,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     else if (request.isDynamicToolCall) {
                         message(tr(R.string.ui_dynamic_tool_unavailable, request.dynamicToolName ?: request.method, tr(R.string.ui_stop_task)))
                     }
-                    else {
+                    else if (!ui(host).observing(request.threadId)) {
                         rt.rpc.rejectUnsupported(request)
                         message(tr(R.string.ui_this_client_cannot_handle_no_permission_was, request.method))
                     }
@@ -1016,17 +1030,21 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                             }
                         }
                         if (event.method == "turn/completed") {
-                            if (ui(host).selectedThread == thread &&
-                                ui(host).threadProblems[thread]?.writerConflict != true) rt.scope.launch {
-                                try { synchronizeHistory(host, thread, rt) }
-                                catch (e: CancellationException) { throw e }
+                            val turn = event.params.obj("turn")
+                            val completed = turn.string("id")?.takeIf { turn.string("status") == "completed" }
+                            if (completed == null) rt.localQueue.pause(thread)
+                            if (!ui(host).observing(thread)) rt.scope.launch {
+                                try {
+                                    // The event consumer must remain free to apply the history barrier.
+                                    if (ui(host).selectedThread == thread) synchronizeHistory(host, thread, rt)
+                                    if (completed != null) drainQueued(host, rt, thread, completed)
+                                } catch (e: CancellationException) { throw e }
                                 catch (e: RpcException) {
                                     if (e.isThreadWriterConflict() && runtimes[host] === rt) threadProblem(host, thread, e)
                                     else record("history_sync_failed", e.javaClass.simpleName)
                                 }
                                 catch (e: Exception) { record("history_sync_failed", e.javaClass.simpleName) }
                             }
-                            drainQueued(host, rt, thread)
                             rt.scope.launch { syncRemoteQueue(host, rt, thread) }
                         }
                     }
@@ -1252,12 +1270,15 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun pollTargets(host: String, rt: Runtime): List<SessionPollSchedule.Target> {
         val ws = ui(host)
-        val ids = (rt.loadedThreads + urgentThreads(host) + rt.polls.pendingIds() + rt.readingResults)
-            .filterNotTo(mutableSetOf()) { ws.threadProblems[it]?.writerConflict == true }
+        val ids = rt.loadedThreads + urgentThreads(host) + ws.unresolvedSnapshots() + rt.polls.pendingIds() + rt.readingResults
         rt.polls.retain(ids)
-        return ids.map { id -> SessionPollSchedule.Target(id, ws.selectedThread == id,
-            ws.results[id]?.status == "inProgress" || summary(host, id)?.status == "active",
-            rt.sessions.isSubscribed(id)) }
+        val visible = state.value.chatVisible(host, foreground)
+        return ids.map { id ->
+            val observing = ws.observing(id)
+            SessionPollSchedule.Target(id, ws.selectedThread == id && (!observing || visible),
+                ws.results[id]?.status == "inProgress" || summary(host, id)?.status == "active",
+                rt.sessions.isSubscribed(id), observing)
+        }
     }
 
     private fun monitorResults(host: String, rt: Runtime) {
@@ -1369,9 +1390,8 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     private suspend fun observeThreadResult(host: String, rt: Runtime, id: String) {
         val ws = ui(host)
-        if (ws.threadProblems[id]?.writerConflict == true) return
         val permits = when {
-            ws.selectedThread == id -> rt.currentReads
+            ws.selectedThread == id && (!ws.observing(id) || state.value.chatVisible(host, foreground)) -> rt.currentReads
             ws.results[id]?.status == "inProgress" || summary(host, id)?.status == "active" -> rt.activeReads
             else -> rt.idleReads
         }
@@ -1387,6 +1407,16 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             var changedStatus = false
             var canceled = false
             try {
+                fun scope() = ui(host).resultRead(id, rt.sessions.isSubscribed(id), state.value.chatVisible(host, foreground))
+                val read = scope()
+                when (read) {
+                    ResultRead.DEFER -> { confirmed = true; return@withPermit }
+                    ResultRead.SNAPSHOT -> {
+                        confirmed = refreshSnapshot(host, id, rt, polling = true)
+                        return@withPermit
+                    }
+                    else -> Unit
+                }
                 // Loaded threads can include a CLI session outside the first
                 // list page, and a brand-new thread with no persisted rollout.
                 val summary = rt.observedThreads[id] ?: summary(host, id) ?: withTimeout(8_000) {
@@ -1394,8 +1424,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 }
                 val turn = withTimeout(8_000) { rt.api.latestTurnStatus(id) } ?: return@withPermit
                 val turnId = turn.string("id")?.takeIf { it.isNotBlank() } ?: return@withPermit
-                val status = turn.string("status") ?: return@withPermit
-                if (status !in setOf("inProgress", "completed", "failed", "interrupted")) return@withPermit
+                val rawStatus = turn.string("status") ?: return@withPermit
+                if (rawStatus !in setOf("inProgress", "completed", "failed", "interrupted")) return@withPermit
+                val status = if (read == ResultRead.STATUS_ONLY) snapshotStatus(rawStatus) else rawStatus
+                if (scope() != read) { confirmed = true; return@withPermit }
                 if (runtimes[host] !== rt || ui(host).results[id] != before ||
                     (rt.statusVersions[id] ?: 0) != version || ui(host).threadListRevision != revision) return@withPermit
                 confirmed = true
@@ -1418,15 +1450,17 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                             activeTurn = if (status == "inProgress") turnId else null, status = status, stateRevision = conversation.stateRevision + 1)) else ws.conversations)
                 }
                 if (receipt != before) persistResults(host, id)
-                if (status == "completed" && changed) drainQueued(host, rt, id)
+                if (read == ResultRead.STATUS_ONLY) return@withPermit
                 // Full message history is fetched only for the selected session,
                 // including when polling repairs a missed completion notification.
                 if (ui(host).selectedThread == id && !ui(host).loadingHistory && !rt.sessions.isCurrent(id))
                     resumeThread(host, id, rt)
+                if (status == "completed" && changed) drainQueued(host, rt, id, turnId)
+                if (status == "failed" || status == "interrupted") rt.localQueue.pause(id)
             } catch (e: TimeoutCancellationException) { record("result_sync_failed", "timeout") }
             catch (e: CancellationException) { canceled = true; throw e }
             catch (e: RpcException) {
-                if (e.isThreadWriterConflict() && runtimes[host] === rt) threadProblem(host, id, e)
+                if (e.isThreadWriterConflict() && runtimes[host] === rt && !ui(host).observing(id)) threadProblem(host, id, e)
                 else record("result_sync_failed", e.javaClass.simpleName)
             }
             catch (e: Exception) { record("result_sync_failed", e.javaClass.simpleName) }
@@ -1527,9 +1561,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         mutable.update { it.copy(tab = WorkspaceTab.SESSIONS) }
         openThread(host, thread)
     }
-    private fun openThread(host: String, thread: String, force: Boolean = false) = viewModelScope.launch {
+    private fun openThread(host: String, thread: String, force: Boolean = false,
+        retryWriterConflict: Boolean = false) = viewModelScope.launch {
         val opened = SystemClock.elapsedRealtime()
-        if (force) runtimes[host]?.sessions?.dirty(thread)
+        val rt = runtimes[host]
+        if (force) rt?.sessions?.dirty(thread)
         val summary = ui(host).threads.firstOrNull { it.id == thread } ?: ui(host).selectedSummary?.takeIf { it.id == thread }
         val root = summary?.cwd?.let(::projectPath) ?: ui(host).selectedProject
         if (root != ui(host).selectedProject) switchProject(host, root)
@@ -1538,9 +1574,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             launchStorage { app.settings.location(host, root, thread) }
             loadCached(host, thread)
             timing("open_cache", opened)
-            val rt = runtimes[host]
+            if (runtimes[host] !== rt || ui(host).selectedThread != thread) return@launch
             if (rt != null && rt.rpc.isConnected && ui(host).connection in setOf(ConnectionStatus.ONLINE, ConnectionStatus.ERROR)) {
-                resumeThread(host, thread, rt, retryWriterConflict = true)
+                resumeThread(host, thread, rt, retryWriterConflict)
                 if (runtimes[host] !== rt) return@launch
                 if (ui(host).connection == ConnectionStatus.ERROR && ui(host).selectedThread == thread) {
                     retryBlocked.remove(host)
@@ -1554,10 +1590,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                     launchStorage { app.settings.lastProject(host, projectPath(cwd)) }
                 }
             }
-        } catch (e: Exception) { if (e !is CancellationException) threadProblem(host, thread, e) }
-        finally {
+        } catch (e: Exception) {
+            if (runtimes[host] === rt && (e !is CancellationException || e is TimeoutCancellationException))
+                threadProblem(host, thread, e)
+        } finally {
             timing("open_ready", opened)
-            update(host) { if (it.selectedThread == thread) it.copy(loadingHistory = false) else it }
+            if (runtimes[host] === rt) update(host) { if (it.selectedThread == thread) it.copy(loadingHistory = false) else it }
         }
     }
     fun backToThreads() { state.value.activeHost?.let { id -> update(id) { it.copy(selectedThread = null, selectedSummary = null) }; launchStorage { app.settings.lastThread(id, null) } } }
@@ -1569,7 +1607,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         // Requests may belong to conversations other than the one currently selected.
         for (thread in ui(host).attentionSyncingThreads) {
             if (runtimes[host] !== rt) return
-            resumeThread(host, thread, rt)
+            if (!ui(host).observing(thread)) resumeThread(host, thread, rt)
         }
     }
 
@@ -1617,15 +1655,35 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     private fun threadProblem(host: String, thread: String, error: Throwable) {
         val unavailable = error is ThreadUnavailable
-        val rpc = generateSequence(error) { it.cause }.filterIsInstance<RpcException>().firstOrNull()
+        val rpc = generateSequence(error) { it.cause }.take(8).filterIsInstance<RpcException>().firstOrNull()
         val writerConflict = rpc?.isThreadWriterConflict() == true
+        if (!writerConflict && ui(host).observing(thread)) {
+            // A failed manual retry is not evidence that the writer was released.
+            message(if (unavailable) errorText(error) else tr(R.string.observer_retry_failed))
+            record("writer_retry_failed", error.javaClass.simpleName)
+            return
+        }
         val detail = when {
-            writerConflict -> tr(R.string.ui_thread_active_writer)
+            writerConflict -> tr(R.string.observer_detail)
             unavailable -> errorText(error)
             else -> tr(R.string.ui_could_not_restore_this_session, errorText(error))
         }
-        if (writerConflict) runtimes[host]?.sessions?.closed(thread)
-        update(host) { it.copy(threadProblems = it.threadProblems + (thread to ThreadProblem(detail, unavailable, writerConflict))) }
+        if (writerConflict) runtimes[host]?.let { rt ->
+            rt.sessions.closed(thread)
+            rt.localQueue.pause(thread)
+            rt.statusVersions[thread] = (rt.statusVersions[thread] ?: 0) + 1
+            rt.polls.hint(thread, SystemClock.elapsedRealtime(), immediate = true)
+        }
+        update(host) { ws ->
+            val next = ws.copy(threadProblems = ws.threadProblems + (thread to ThreadProblem(detail, unavailable, writerConflict)))
+            if (!writerConflict) next else next.copy(
+                stoppingTurns = ws.stoppingTurns - thread,
+                goalEditorThread = ws.goalEditorThread?.takeUnless { it == thread },
+                permissionEditorThread = ws.permissionEditorThread?.takeUnless { it == thread },
+                modePickerThread = ws.modePickerThread?.takeUnless { it == thread },
+            )
+        }
+        if (writerConflict) runtimes[host]?.syncWake?.trySend(Unit)
         val kind = when {
             writerConflict -> "active_writer"
             unavailable -> "unavailable"
@@ -1635,29 +1693,55 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun resumeThread(host: String, thread: String, rt: Runtime, retryWriterConflict: Boolean = false) {
-        if (!retryWriterConflict && ui(host).threadProblems[thread]?.writerConflict == true) return
         try {
             if (ui(host).conversations[thread] == null) rt.sessions.dirty(thread)
             val current = summary(host, thread)
             if (current?.archived != true) {
-                rt.sessions.subscribe(thread) {
+                rt.sessions.subscribeThread(thread, retryWriterConflict,
+                    observing = { ui(host).observing(thread) },
+                    onConflict = { error ->
+                        if (runtimes[host] === rt) {
+                            threadProblem(host, thread, error)
+                            if (retryWriterConflict) message(tr(R.string.observer_still_busy))
+                        }
+                    },
+                ) {
+                    if (runtimes[host] !== rt) return@subscribeThread false
                     val resumed = rt.api.resumeOrReadEmpty(thread)
-                    if (runtimes[host] !== rt) return@subscribe false
+                    if (runtimes[host] !== rt) return@subscribeThread false
+                    if (resumed.id != thread) throw ClientStateException(ClientErrorCode.THREAD_ID_MISMATCH, "Server returned mismatched thread ID")
                     rememberSummary(host, resumed)
                     !resumed.awaitingFirstMessage
                 }
                 if (runtimes[host] !== rt) return
+                if (ui(host).observing(thread)) {
+                    if (!retryWriterConflict || !rt.sessions.isSubscribed(thread)) {
+                        if (!rt.sessions.isSubscribed(thread) && ui(host).selectedThread == thread && state.value.chatVisible(host, foreground)) {
+                            refreshSnapshot(host, thread, rt)
+                        }
+                        return
+                    }
+                    // Only a successful explicit subscription, never a history read, restores access.
+                    update(host) { it.copy(threadProblems = it.threadProblems - thread) }
+                }
                 if (summary(host, thread)?.awaitingFirstMessage == true) {
                     update(host) { it.copy(threadProblems = it.threadProblems - thread) }
                     attentionRestored(host, thread, rt)
                     return
                 }
-            } else rt.sessions.dirty(thread) // Archived threads have no live subscription.
+            } else {
+                if (ui(host).observing(thread)) {
+                    refreshSnapshot(host, thread, rt)
+                    return
+                }
+                rt.sessions.dirty(thread) // Archived threads have no live subscription.
+            }
             synchronizeHistory(host, thread, rt)
+            if (runtimes[host] !== rt || ui(host).observing(thread)) return
             syncRemoteQueue(host, rt, thread)
             rt.scope.launch { refreshGoal(host, thread, rt) }
             attentionRestored(host, thread, rt)
-            if (runtimes[host] === rt) update(host) { it.copy(threadProblems = it.threadProblems - thread) }
+            if (runtimes[host] === rt && !ui(host).observing(thread)) update(host) { it.copy(threadProblems = it.threadProblems - thread) }
         } catch (e: ThreadUnavailable) {
             attentionRestored(host, thread, rt)
             if (runtimes[host] === rt) threadProblem(host, thread, e)
@@ -1665,6 +1749,37 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             // A rejected thread lookup does not invalidate the healthy server
             // connection. Keep the failure scoped to this conversation.
             if (runtimes[host] === rt) threadProblem(host, thread, e)
+        }
+    }
+
+    /** No subscription, queue or goal requests for an occupied thread. Keep the last readable body on errors. */
+    private suspend fun refreshSnapshot(host: String, thread: String, rt: Runtime, polling: Boolean = false): Boolean {
+        val problem = ui(host).threadProblems[thread]?.takeIf { it.writerConflict } ?: return false
+        val failure = try {
+            rt.sessions.dirty(thread)
+            synchronizeHistory(host, thread, rt, observing = true, polling = polling)
+            null
+        } catch (e: TimeoutCancellationException) { e }
+        catch (e: CancellationException) { throw e }
+        catch (e: Exception) { e }
+        if (runtimes[host] !== rt || rt.sessions.isSubscribed(thread) || ui(host).threadProblems[thread] !== problem) return false
+        val detail = tr(if (failure == null) R.string.observer_detail else R.string.observer_sync_failed)
+        if (detail != problem.detail) update(host) { it.copy(threadProblems = it.threadProblems + (thread to problem.copy(detail = detail))) }
+        if (failure != null) {
+            record("snapshot_failed", failure.javaClass.simpleName)
+            if (!polling) rt.polls.retry(thread, SystemClock.elapsedRealtime())
+        }
+        rt.syncWake.trySend(Unit)
+        return failure == null
+    }
+
+    fun retryThreadWrite() {
+        val host = state.value.activeHost ?: return
+        val ws = ui(host)
+        val thread = ws.selectedThread ?: return
+        if (ws.observing(thread) && ws.connection == ConnectionStatus.ONLINE && !ws.loadingHistory &&
+            thread !in ws.historySyncingThreads && summary(host, thread)?.archived != true) {
+            openThread(host, thread, force = true, retryWriterConflict = true)
         }
     }
 
@@ -1753,32 +1868,42 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             update(host) { it.copy(drafts = it.drafts + (thread to restored)) }
         }
     }
-    private suspend fun synchronizeHistory(host: String, thread: String, rt: Runtime, more: Boolean = false) {
-        if (summary(host, thread)?.awaitingFirstMessage == true) return
-        update(host) { it.copy(historySyncingThreads = it.historySyncingThreads + thread) }
+    private suspend fun synchronizeHistory(host: String, thread: String, rt: Runtime, more: Boolean = false,
+        observing: Boolean = false, polling: Boolean = false) {
+        if (!observing && summary(host, thread)?.awaitingFirstMessage == true) return
+        val subscription = rt.sessions.subscriptionVersion(thread)
+        fun currentAccess() = runtimes[host] === rt && rt.sessions.subscriptionVersion(thread) == subscription &&
+            ui(host).observing(thread) == observing && (!observing || !rt.sessions.isSubscribed(thread))
+        if (!currentAccess()) return
+        if (!polling) update(host) { it.copy(historySyncingThreads = it.historySyncingThreads + thread) }
         try {
             rt.sessions.history(thread, more) {
-                if (runtimes[host] !== rt) return@history false
+                if (!currentAccess()) return@history false
                 val started = SystemClock.elapsedRealtime()
                 loadConversationCache(host, thread)
-                if (runtimes[host] !== rt) return@history false
+                if (!currentAccess()) return@history false
                 val generation = conversationCacheGeneration
                 val current = ui(host).conversations[thread] ?: Conversation(thread, baselineLoaded = false)
                 val append = more && current.baselineLoaded && !current.historyTruncated
                 if (append && current.nextCursor == null) return@history true
                 val beforeReceipt = ui(host).results[thread]
-                val response = rt.api.history(thread, if (append) current.nextCursor else null)
+                val response = if (observing) rt.api.savedHistory(thread, current, append, polling)
+                    else rt.api.history(thread, if (append) current.nextCursor else null)
                 rt.rpc.awaitEventsApplied()
                 val page = withContext(Dispatchers.Default) { Timeline.history(thread, response) }
-                if (runtimes[host] !== rt || generation != conversationCacheGeneration) return@history false
+                if (!currentAccess() || generation != conversationCacheGeneration) return@history false
                 update(host) { ws ->
                     val live = ws.conversations[thread] ?: current
                     val merged = if (append) Timeline.older(live, page) else Timeline.refresh(current, live, page)
                     val latest = response.array("data").firstOrNull() as? JsonObject
+                    val status = latest?.string("status").orEmpty()
                     val results = if (!append && ws.results[thread] == beforeReceipt) ws.results + (thread to observeResult(beforeReceipt,
-                        latest?.string("id").orEmpty(), latest?.string("status").orEmpty(), ws.threads.firstOrNull { it.id == thread }?.updatedAt ?: 0)) else ws.results
+                        latest?.string("id").orEmpty(), if (observing) snapshotStatus(status) else status,
+                        ws.threads.firstOrNull { it.id == thread }?.updatedAt ?: 0)) else ws.results
                     ws.copy(conversations = ws.conversations + (thread to merged), results = results)
                 }
+                if (polling && ui(host).conversations[thread] == current && ui(host).results[thread] == beforeReceipt)
+                    return@history true
                 if (!append) {
                     rt.polls.pushed(thread, SystemClock.elapsedRealtime())
                     persistResults(host, thread)
@@ -1788,18 +1913,34 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 true
             }
         } finally {
-            update(host) { it.copy(historySyncingThreads = it.historySyncingThreads - thread) }
+            if (!polling && runtimes[host] === rt) update(host) { it.copy(historySyncingThreads = it.historySyncingThreads - thread) }
         }
     }
-    fun loadOlder() = perform { id, rt -> ui(id).selectedThread?.let { synchronizeHistory(id, it, rt, more = true) } }
+    fun loadOlder() = perform { id, rt ->
+        ui(id).selectedThread?.let { synchronizeHistory(id, it, rt, more = true, observing = ui(id).observing(it)) }
+    }
     fun refreshConversation() {
         val host = state.value.activeHost ?: return
         ui(host).selectedThread?.let { openThread(host, it, force = true) }
     }
-    fun rename(thread: String, name: String) = perform { host, rt -> rt.api.rename(thread, name); refreshThreads(host) }
+
+    // Check the live workspace at dispatch, including after draft persistence, queue or file I/O.
+    private suspend fun <T> writeThread(host: String, thread: String, rt: Runtime, write: suspend () -> T): T {
+        check(runtimes[host] === rt && rt.rpc.isConnected) { tr(R.string.ui_restore_this_session_before_sending_your_draft) }
+        check(!ui(host).observing(thread)) { tr(R.string.observer_detail) }
+        return try { write() } catch (e: RpcException) {
+            if (runtimes[host] === rt && e.isThreadWriterConflict()) threadProblem(host, thread, e)
+            throw e
+        }
+    }
+
+    fun rename(thread: String, name: String) = perform { host, rt ->
+        writeThread(host, thread, rt) { rt.api.rename(thread, name) }
+        refreshThreads(host)
+    }
     fun archive(thread: String, value: Boolean, host: String? = state.value.activeHost, allowUndo: Boolean = false,
         restoreSummary: ThreadSummary? = null) = perform(host) { id, rt ->
-        if (thread in ui(id).archivingThreads) return@perform
+        if (thread in ui(id).archivingThreads || ui(id).observing(thread)) return@perform
         val original = summary(id, thread) ?: restoreSummary
         if (value && (original?.status == "active" || ui(id).results[thread]?.status == "inProgress" ||
                 ui(id).conversations[thread]?.activeTurn != null || ui(id).approvals.any { it.request.threadId == thread } ||
@@ -1809,7 +1950,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
         update(id) { it.copy(archivingThreads = it.archivingThreads + thread) }
         try {
-            rt.api.archive(thread, value)
+            writeThread(id, thread, rt) { rt.api.archive(thread, value) }
             rt.sessions.closed(thread)
             // Only remove after acknowledgement; invalidate older list snapshots.
             update(id) { ws -> ws.copy(threads = ws.threads.filterNot { it.id == thread } +
@@ -1841,21 +1982,23 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         archive(undo.thread, false, host = undo.host, restoreSummary = undo.summary)
     }
     private suspend fun refreshGoal(host: String, thread: String, rt: Runtime) {
-        if (ui(host).goalSupported == false || thread in ui(host).goalBusy) return
+        if (runtimes[host] !== rt || ui(host).observing(thread) || ui(host).goalSupported == false || thread in ui(host).goalBusy) return
         val version = rt.goalVersion
         try {
             val goal = withTimeout(8_000) { rt.api.goal(thread) }
-            if (runtimes[host] === rt && rt.goalVersion == version) update(host) {
+            if (runtimes[host] === rt && !ui(host).observing(thread) && rt.goalVersion == version) update(host) {
                 it.copy(goalSupported = true, goals = if (goal == null) it.goals - thread else it.goals + (thread to goal))
             }
         } catch (e: RpcException) {
-            if (runtimes[host] === rt && e.code == -32601) update(host) { it.copy(goalSupported = false) }
+            if (runtimes[host] === rt && e.isThreadWriterConflict()) threadProblem(host, thread, e)
+            else if (runtimes[host] === rt && e.code == -32601) update(host) { it.copy(goalSupported = false) }
         } catch (e: TimeoutCancellationException) { record("goal_sync_failed", "timeout") }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { record("goal_sync_failed", e.javaClass.simpleName) }
     }
     fun executePlan() = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
+        if (ui(host).observing(thread)) return@perform
         val draft = ui(host).drafts[thread] ?: return@perform
         if (draft.mode != "plan" || draft.edit != null || draft.delivery != "draft" ||
             draft.text.isNotBlank() || draft.attachments.isNotEmpty() || ui(host).conversations[thread]?.activeTurn != null) return@perform
@@ -1889,7 +2032,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun changeGoal(thread: String, objective: String? = null, status: String? = null, clear: Boolean = false, budget: Long? = null) = perform { host, rt ->
         val ws = ui(host)
-        if (thread != ws.selectedThread || thread in ws.goalBusy || summary(host, thread)?.archived == true) return@perform
+        if (thread != ws.selectedThread || ws.observing(thread) || thread in ws.goalBusy || summary(host, thread)?.archived == true) return@perform
         if (ws.goalSupported != true) { message(tr(R.string.ui_goal_unavailable)); return@perform }
         if (objective != null && objective.isBlank()) return@perform
         val originalText = ws.drafts[thread]?.text
@@ -1897,7 +2040,9 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         update(host) { it.copy(goalBusy = it.goalBusy + thread) }
         try {
             val version = rt.goalVersion
-            val goal = if (clear) { rt.api.clearGoal(thread); null } else rt.api.setGoal(thread, objective, status, budget)
+            val goal = writeThread(host, thread, rt) {
+                if (clear) { rt.api.clearGoal(thread); null } else rt.api.setGoal(thread, objective, status, budget)
+            }
             if (runtimes[host] === rt) update(host) { it.copy(
                 goals = if (rt.goalVersion != version) it.goals else if (goal == null) it.goals - thread else it.goals + (thread to goal),
                 goalEditorThread = null) }
@@ -1934,7 +2079,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun applyPermissions(approval: String, sandbox: String) = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
-        rt.api.updatePermissions(thread, approval, sandbox)
+        writeThread(host, thread, rt) { rt.api.updatePermissions(thread, approval, sandbox) }
         update(host) { it.copy(permissions = it.permissions + (thread to PermissionSettings(approval, sandbox)), permissionEditorThread = null) }
     }
     fun reloadModels() = perform { host, rt ->
@@ -1985,6 +2130,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
     fun send() = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
+        if (ui(host).observing(thread)) return@perform
         val draft = ui(host).drafts[thread] ?: return@perform
         if (draft.delivery != "draft" || draft.edit != null) return@perform
         val command = sessionCommand(draft.text)
@@ -2016,6 +2162,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     /** Inject the current composer input into the active turn through the official API. */
     fun steer() = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
+        if (ui(host).observing(thread)) return@perform
         val turn = ui(host).conversations[thread]?.activeTurn ?: return@perform
         val draft = ui(host).drafts[thread] ?: return@perform
         if (draft.delivery != "draft" || draft.edit != null) return@perform
@@ -2029,7 +2176,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         updateDraft(host, thread) { it.copy(delivery = "sending", pendingId = messageId) }
         try {
             flushDraft(host, thread)
-            val response = rt.api.steer(thread, turn, text, images, messageId)
+            val response = writeThread(host, thread, rt) { rt.api.steer(thread, turn, text, images, messageId) }
             val acceptedTurn = response.string("turnId") ?: turn
             updateDraft(host, thread) { it.acceptedSubmission(input, acceptedTurn, messageId, edited = false) }
             flushDraft(host, thread)
@@ -2053,22 +2200,30 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         if (sessionCommand(input.text) != null) {
             message(tr(R.string.ui_queue_commands_not_supported)); return
         }
+        val active = ui(host).conversations[thread]?.activeTurn ?: return
+        val after = rt.localQueue.trigger(thread, active)
         val itemId = UUID.randomUUID().toString()
         val text = (listOf(input.text) + input.attachments.filterNot { it.image }.map { tr(R.string.ui_attachment, it.remotePath) })
             .filter { it.isNotBlank() }.joinToString("\n\n")
         val images = input.attachments.filter { it.image }.map { it.remotePath }
         val remoteId = if (rt.queueSupported != false) {
             try {
-                val response = rt.api.queueAdd(thread, text, images, itemId)
+                val response = writeThread(host, thread, rt) { rt.api.queueAdd(thread, text, images, itemId) }
                 rt.queueSupported = true
                 response.obj("queuedSubmission").string("id")
                     ?: throw IllegalStateException("Queued submission has no ID")
             } catch (e: RpcException) {
-                if (!queueApiUnavailable(e)) throw e
+                if (e.isThreadWriterConflict() || !queueApiUnavailable(e)) throw e
                 rt.queueSupported = false
                 null
             }
         } else null
+        if (remoteId == null) {
+            val ws = ui(host)
+            if (runtimes[host] !== rt || ws.observing(thread) || thread in ws.stoppingTurns ||
+                ws.conversations[thread]?.activeTurn != active || ws.drafts[thread]?.input() != input) return
+            rt.localQueue.add(itemId, after)
+        }
         val item = QueuedInput(itemId, input, remoteId = remoteId)
         updateDraft(host, thread) { current ->
             current.copy(text = "", attachments = emptyList(), mode = null, queued = current.queued + item)
@@ -2079,15 +2234,17 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun removeQueuedInput(id: String) {
         val localHost = state.value.activeHost
         val localThread = localHost?.let { ui(it).selectedThread }
+        if (localHost != null && localThread != null && ui(localHost).observing(localThread)) return
         val localItem = if (localHost != null && localThread != null) ui(localHost).drafts[localThread]?.queued?.firstOrNull { it.id == id } else null
         if (localItem?.remoteId == null && localItem != null) {
+            runtimes[localHost]?.localQueue?.remove(id)
             updateDraft(localHost!!, localThread!!) { draft -> draft.copy(queued = draft.queued.filterNot { it.id == id }) }
             return
         }
         perform { host, rt ->
             val thread = ui(host).selectedThread ?: return@perform
             val item = ui(host).drafts[thread]?.queued?.firstOrNull { it.id == id } ?: return@perform
-            item.remoteId?.let { rt.api.queueDelete(thread, it) }
+            item.remoteId?.let { remote -> writeThread(host, thread, rt) { rt.api.queueDelete(thread, remote) } }
             updateDraft(host, thread) { draft -> draft.copy(queued = draft.queued.filterNot { it.id == id }) }
         }
     }
@@ -2095,6 +2252,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun editQueuedInput(id: String) {
         val localHost = state.value.activeHost
         val localThread = localHost?.let { ui(it).selectedThread }
+        if (localHost != null && localThread != null && ui(localHost).observing(localThread)) return
         val localDraft = if (localHost != null && localThread != null) ui(localHost).drafts[localThread] else null
         val localItem = localDraft?.queued?.firstOrNull { it.id == id }
         if (localItem?.remoteId == null && localItem != null) {
@@ -2102,6 +2260,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 message(tr(R.string.ui_clear_draft_before_editing_queued))
                 return
             }
+            runtimes[localHost]?.localQueue?.remove(id)
             updateDraft(localHost!!, localThread!!) { current -> current.copy(
                 text = localItem.input.text, attachments = localItem.input.attachments, model = localItem.input.model,
                 effort = localItem.input.effort, mode = localItem.input.mode,
@@ -2117,7 +2276,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 return@perform
             }
             val item = draft.queued.firstOrNull { it.id == id } ?: return@perform
-            item.remoteId?.let { rt.api.queueDelete(thread, it) }
+            item.remoteId?.let { remote -> writeThread(host, thread, rt) { rt.api.queueDelete(thread, remote) } }
             updateDraft(host, thread) { current -> current.copy(
                 text = item.input.text, attachments = item.input.attachments, model = item.input.model,
                 effort = item.input.effort, mode = item.input.mode,
@@ -2147,12 +2306,14 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private suspend fun syncRemoteQueue(host: String, rt: Runtime, thread: String) {
-        if (rt.queueSupported == false || runtimes[host] !== rt || !rt.rpc.isConnected) return
+        fun current() = rt.queueSupported != false && runtimes[host] === rt && rt.rpc.isConnected && !ui(host).observing(thread)
+        if (!current()) return
         try {
             val remote = mutableListOf<QueuedInput>()
             var cursor: String? = null
             do {
                 val page = rt.api.queueList(thread, cursor)
+                if (!current()) return
                 rt.queueSupported = true
                 page.items.mapNotNullTo(remote) { it.obj("queuedSubmission").takeIf { obj -> obj.isNotEmpty() }?.let(::parseQueuedInput) ?: parseQueuedInput(it) }
                 cursor = page.nextCursor
@@ -2160,22 +2321,19 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             updateDraft(host, thread) { draft -> draft.copy(queued = remote + draft.queued.filter { it.remoteId == null }) }
             flushDraft(host, thread)
         } catch (e: RpcException) {
-            if (queueApiUnavailable(e)) rt.queueSupported = false else record("queue_sync_failed", e.javaClass.simpleName)
+            if (runtimes[host] === rt && e.isThreadWriterConflict()) threadProblem(host, thread, e)
+            else if (queueApiUnavailable(e)) rt.queueSupported = false else record("queue_sync_failed", e.javaClass.simpleName)
         }
     }
 
     /** Send the next queued item after a normal turn completion. */
-    private fun drainQueued(host: String, rt: Runtime, thread: String) {
+    private fun drainQueued(host: String, rt: Runtime, thread: String, completed: String) {
         val key = host to thread
-        if (queueDrains[key]?.isActive == true) return
-        if (ui(host).conversations[thread]?.activeTurn != null || thread in ui(host).stoppingTurns ||
-            ui(host).threadProblems[thread]?.writerConflict == true) return
-        val draft = ui(host).drafts[thread] ?: return
-        // Preserve anything the user started typing after queueing. It remains a
-        // normal draft and can be queued or sent once the current queue drains.
-        if (draft.delivery != "draft" || draft.edit != null || draft.text.isNotBlank() || draft.attachments.isNotEmpty()) return
-        if (draft.queued.any { it.remoteId != null }) return
-        val item = draft.queued.firstOrNull() ?: return
+        if (queueDrains[key]?.isActive == true || runtimes[host] !== rt || !rt.rpc.isConnected) return
+        val ws = ui(host)
+        val after = rt.localQueue.claim(ws, thread, completed) ?: return
+        val previous = ws.drafts.getValue(thread).lastSubmission
+        val item = ws.drafts.getValue(thread).queued.first()
         updateDraft(host, thread) { current -> current.copy(
             text = item.input.text, attachments = item.input.attachments,
             model = item.input.model, effort = item.input.effort, mode = item.input.mode,
@@ -2183,20 +2341,21 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         }
         val job = viewModelScope.launch {
             try {
-                sendInput(host, rt, edited = false)
-                val current = ui(host).drafts[thread]
-                if (current?.delivery == "draft" && current.input() == item.input) {
-                    updateDraft(host, thread) { draft -> draft.copy(text = "", attachments = emptyList(), queued = listOf(item) + draft.queued) }
+                // A completion on a different thread must never send the selected draft.
+                sendInput(host, rt, edited = false, after = after)
+                if (ui(host).drafts[thread]?.lastSubmission == previous &&
+                    ui(host).drafts[thread]?.input() == item.input) {
+                    updateDraft(host, thread) { it.restoreQueuedInput(item, item.error) }
                     flushDraft(host, thread)
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // sendInput restores the composer draft. Put the failed item back so
-                // reconnecting or editing can retry it without losing the queue.
-                updateDraft(host, thread) { current -> current.copy(text = "", attachments = emptyList(), delivery = "draft",
-                    pendingId = null, queued = listOf(item.copy(error = errorText(e))) + current.queued) }
-                flushDraft(host, thread)
+                // Preserve the delivery fence when a disconnect made acceptance uncertain.
+                if (ui(host).drafts[thread]?.lastSubmission == previous) {
+                    updateDraft(host, thread) { it.restoreQueuedInput(item, errorText(e)) }
+                    flushDraft(host, thread)
+                }
             } finally {
                 queueDrains.remove(key)
             }
@@ -2204,10 +2363,10 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         queueDrains[key] = job
     }
 
-    private suspend fun sendInput(host: String, rt: Runtime, edited: Boolean) {
-        val thread = ui(host).selectedThread ?: return
+    private suspend fun sendInput(host: String, rt: Runtime, edited: Boolean, after: LocalQueue.Trigger? = null) {
+        val thread = after?.thread ?: ui(host).selectedThread ?: return
         val ws = ui(host)
-        if (thread in ws.threadProblems || ws.loadingHistory || thread in ws.historySyncingThreads) {
+        if (thread in ws.threadProblems || (ws.selectedThread == thread && ws.loadingHistory) || thread in ws.historySyncingThreads) {
             message(tr(R.string.ui_restore_this_session_before_sending_your_draft)); return
         }
         if (summary(host, thread)?.archived == true || ws.conversations[thread]?.activeTurn != null || thread in ws.stoppingTurns) return
@@ -2258,8 +2417,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
             }
             val text = (listOf(input.text) + input.attachments.filterNot { it.image }.map { tr(R.string.ui_attachment, it.remotePath) })
                 .filter { it.isNotBlank() }.joinToString("\n\n")
-            rt.api.send(thread, text, input.attachments.filter { it.image }.map { it.remotePath },
-                if (input.mode != null) submitted.model else input.model, messageId, if (input.mode != null) submitted.effort else effort, input.mode)
+            if (after != null) check(rt.localQueue.ready(ui(host), after)) { tr(R.string.ui_restore_this_session_before_sending_your_draft) }
+            writeThread(host, thread, rt) {
+                rt.api.send(thread, text, input.attachments.filter { it.image }.map { it.remotePath },
+                    if (input.mode != null) submitted.model else input.model, messageId, if (input.mode != null) submitted.effort else effort, input.mode)
+            }
         } catch (e: Exception) {
             updateDraft(host, thread) {
                 val delivery = if (e is UncertainDelivery) "uncertain" else "draft"
@@ -2268,12 +2430,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                         pendingId = messageId.takeIf { delivery == "uncertain" }) else current
                 }) else it.copy(delivery = delivery, pendingId = messageId.takeIf { delivery == "uncertain" })
             }
-            if (e is RpcException && e.isThreadWriterConflict() && runtimes[host] === rt) threadProblem(host, thread, e)
             withContext(NonCancellable) { flushDraft(host, thread) }
             throw e
         }
         // An accepted turn must never become sendable again because a later disk/sync operation fails.
         val turn = response.obj("turn").string("id").orEmpty()
+        if (after != null) rt.localQueue.accepted(after, turn)
         summary(host, thread)?.let { rememberSummary(host, it.copy(model = submitted.model, reasoningEffort = submitted.effort)) }
         updateDraft(host, thread) { it.acceptedSubmission(submitted, turn, messageId, edited) }
         flushDraft(host, thread)
@@ -2291,10 +2453,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun interrupt() = perform { host, rt ->
         val thread = ui(host).selectedThread ?: return@perform
+        if (ui(host).observing(thread)) return@perform
         val turn = ui(host).conversations[thread]?.activeTurn ?: return@perform
         if (thread in ui(host).stoppingTurns) return@perform
+        rt.localQueue.pause(thread)
         update(host) { it.copy(stoppingTurns = it.stoppingTurns + (thread to turn)) }
-        try { rt.api.interrupt(thread, turn) }
+        try { writeThread(host, thread, rt) { rt.api.interrupt(thread, turn) } }
         catch (e: Exception) {
             update(host) { it.copy(stoppingTurns = it.stoppingTurns - thread) }
             throw e
@@ -2305,6 +2469,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val pending = ui(host).approvals.firstOrNull { it.request.key == requestKey && !it.submitted } ?: return false
         val rt = runtimes[host] ?: return false
         if (ui(host).connection != ConnectionStatus.ONLINE || !rt.rpc.isConnected) return false
+        if (ui(host).observing(pending.request.threadId)) return false
         approve(pending.request, decision)
         return ui(host).approvals.any { it.request.key == requestKey && it.submitted }
     }
@@ -2323,6 +2488,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val host = state.value.workspaces.entries.firstOrNull { (_, ws) -> ws.approvals.any { it.request.key == request.key } }?.key ?: return
         val rt = runtimes[host] ?: return
         if (ui(host).connection != ConnectionStatus.ONLINE || !rt.rpc.isConnected) return
+        if (ui(host).observing(request.threadId)) return
         try {
             rt.rpc.approve(request, decision)
         } catch (e: Exception) { message(errorText(e)) }
@@ -2337,6 +2503,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
         val host = state.value.workspaces.entries.firstOrNull { (_, ws) -> ws.pendingQuestions.any { it.request.key == request.key } }?.key ?: return
         val rt = runtimes[host] ?: return
         if (ui(host).connection != ConnectionStatus.ONLINE || !rt.rpc.isConnected) return
+        if (ui(host).observing(request.threadId)) return
         try {
             rt.rpc.answerQuestions(request, answers)
         } catch (e: Exception) { message(errorText(e)) }
@@ -2426,6 +2593,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun upload(uri: Uri, image: Boolean) {
         val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: run { message(tr(R.string.ui_select_a_session_first)); return }
+        if (s.workspace.observing(thread)) return
         val editId = s.draft.edit?.id
         val delivery = s.draft.edit?.delivery ?: s.draft.delivery
         if (delivery != "draft") return
@@ -2436,6 +2604,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun retryAttachment(id: String) {
         val s = state.value; val host = s.activeHost ?: return; val thread = s.workspace.selectedThread ?: return
+        if (s.workspace.observing(thread)) return
         val editId = s.draft.edit?.id
         val input = s.draft.edit?.input ?: s.draft.input()
         val item = input.attachments.firstOrNull { it.id == id && it.state == "failed" } ?: return
@@ -2455,6 +2624,7 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 } ?: if (image) "image.jpg" else "attachment"
                 updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.map { a -> if (a.id == id) a.copy(name = name) else a }) }
                 val cwd = (ui(host).threads.firstOrNull { it.id == thread } ?: ui(host).selectedSummary?.takeIf { it.id == thread })?.cwd ?: error(tr(R.string.ui_cannot_determine_the_session_working_directory))
+                check(!ui(host).observing(thread)) { tr(R.string.observer_detail) }
                 val path = withContext(Dispatchers.IO) { app.contentResolver.openInputStream(uri)?.use { rt.files.upload(cwd, name, it) } ?: error(tr(R.string.ui_cannot_open_file)) }
                 updateMessageInput(host, thread, editId) { it.copy(attachments = it.attachments.map { a -> if (a.id == id) a.copy(remotePath = path, state = "ready", error = null) else a }) }
                 succeeded = true

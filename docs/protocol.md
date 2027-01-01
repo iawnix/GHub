@@ -45,7 +45,7 @@ proxy 通道使用原始字节流，无 PTY；stderr 单独读取。终端功能
 
 枚举沿用实际 schema，例如 `approvalPolicy: on-request`、`sandbox: workspace-write`。扩展字段可被忽略，未知时间线类型显示占位内容。除动态工具调用外，暂未接入的服务端交互请求返回协议错误，用户可转到 CLI 处理。握手声明 `experimentalApi: true`，以使用计划模式接口；可选能力按连接探测，不支持时保留普通会话功能。
 
-`turn/steer` 将输入注入当前活动轮次，并使用 `expectedTurnId` 防止把内容发送到已经变化的轮次。支持官方队列的服务端使用 `thread/queue/add`、`list`、`update`、`delete`、`reorder` 和 `start`，并通过 `thread/queue/changed` 通知队列变化。客户端优先使用这些接口；较旧服务端拒绝队列接口时，消息退回本地 Draft FIFO，保持排队、编辑和删除功能可用。服务端队列中的输入在重连和会话恢复时重新同步。
+`turn/steer` 将输入注入当前活动轮次，并使用 `expectedTurnId` 防止把内容发送到已经变化的轮次。支持官方队列的服务端使用 `thread/queue/add`、`list`、`update`、`delete`、`reorder` 和 `start`，并通过 `thread/queue/changed` 通知队列变化。客户端优先使用这些接口；较旧服务端拒绝队列接口时，消息退回本地 Draft FIFO，保持排队、编辑和删除功能可用。服务端队列中的输入在重连和会话恢复时重新同步。对本地队列，只有同一连接、同一订阅下排入的输入可以在对应轮次正常完成后自动接续。写入冲突或断线后保留本地队列供用户检查、编辑和发送，恢复写入权限不会自动重放它。
 
 ### 用户问答
 
@@ -65,7 +65,11 @@ proxy 通道使用原始字节流，无 PTY；stderr 单独读取。终端功能
 
 第一次打开会话时，客户端通过 `thread/resume` 建立订阅并读取历史。同一连接内再次打开时复用订阅和已同步正文。重建连接后重新订阅，并与服务端历史合并。
 
-桌面端或 CLI 与手机连接同一个用户的共享 App Server 时，可订阅同一持久化会话，继续处理原任务和审批。如果服务端返回 `thread-store conflict` 或 `already has an active writer`，GHub 会提示等待或关闭持有该会话的客户端。处理完成后，可在会话页手动重新检查。
+桌面端或 CLI 与手机连接同一个用户的共享 App Server 时，可订阅同一持久化会话，继续处理原任务和审批。若另一进程持有写入权，沿用 `isThreadWriterConflict()` 识别 `thread/` 或 `turn/` 请求返回的 `already has an active writer`。普通的 `thread-store conflict` 仍按原错误处理。
+
+`ThreadProblem.writerConflict` 标记当前会话只读。仅通过 `thread/turns/list` 读取已保存的消息。打开及手动刷新读取最近一页，前台查看时通常每 6 秒更新最近一轮，轮次变化后再读一页。离开会话后，状态检查仅请求 `itemsView: notLoaded`，沿用既有调度与失败退避。持有者尚未保存的输出、审批及问题可能不可见。其他进程读到的 `interrupted` 可能只表示尚未写完，暂按未知处理。
+
+只读会话保留草稿，暂停发送、队列、停止、审批和修改操作。同一应用进程内，切换会话、重连和刷新都不会为它请求写入权限。「重试读写」会发起 `thread/resume`，成功订阅后重新核对历史，旧连接或旧订阅的响应不能覆盖当前会话。重启应用后首次打开会话会按正常流程重新判断写入权限。
 
 会话元数据中的 `forkedFromId` 标记分叉并指向源会话。位于 `~/.codex/worktrees/` 的分叉会话根据已知的源会话归入同一项目。源会话未列出时，客户端用 `thread/read` 补查元数据，找不到来源时保留按目录分组。归类只影响项目列表，会话、附件、文件和终端继续使用实际工作目录。
 

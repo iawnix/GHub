@@ -1,0 +1,10 @@
+<resources>
+    <string name="observer_label">只读浏览</string>
+    <string name="observer_detail">其他客户端持有写入权限。此处仅同步已保存的消息，进度可能滞后。</string>
+    <string name="observer_sync_failed">刷新失败，当前显示的是已有记录。稍后会自动重试。</string>
+    <string name="observer_offline">连接已中断，已保存的消息可能过期。</string>
+    <string name="observer_retry_write">重试读写</string>
+    <string name="observer_empty">本机暂无可显示的消息。</string>
+    <string name="observer_retry_failed">未能恢复写入权限，继续只读浏览。</string>
+    <string name="observer_still_busy">其他客户端仍持有写入权限，继续只读浏览。</string>
+</resources>

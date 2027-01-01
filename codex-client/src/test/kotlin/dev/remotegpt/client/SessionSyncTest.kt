@@ -62,6 +62,64 @@ class SessionSyncTest {
         assertFalse(sync.isSubscribed("a"))
     }
 
+    @Test fun `close during a read stops the obsolete repair before a fresh subscription`() = runTest {
+        val sync = SessionSync()
+        sync.created("a")
+        sync.dirty("a")
+        var staleReads = 0
+        sync.history("a") {
+            val version = sync.subscriptionVersion("a")
+            if (++staleReads == 1) sync.closed("a")
+            assertNotEquals(version, sync.subscriptionVersion("a"))
+            true
+        }
+        sync.subscribe("a") { true }
+        assertFalse(sync.isCurrent("a"))
+        var freshReads = 0
+        sync.history("a") { freshReads++; true }
+        assertEquals(1, staleReads)
+        assertEquals(1, freshReads)
+        assertTrue(sync.isCurrent("a"))
+    }
+
+    @Test fun `unsubscribed history cannot satisfy a later subscription`() = runTest {
+        val sync = SessionSync()
+        sync.created("a")
+        sync.closed("a")
+        sync.history("a") { true }
+        sync.subscribe("a") { true }
+        assertFalse(sync.isCurrent("a"))
+        sync.history("a") { true }
+        assertTrue(sync.isCurrent("a"))
+    }
+
+    @Test fun `a subscription established during an unsubscribed read still needs its own snapshot`() = runTest {
+        val sync = SessionSync()
+        sync.history("a") {
+            sync.subscribe("a") { true }
+            true
+        }
+        assertFalse(sync.isCurrent("a"))
+        sync.history("a") { true }
+        assertTrue(sync.isCurrent("a"))
+    }
+
+    @Test fun `a queued read cannot mark a replacement subscription current`() = runTest {
+        val sync = SessionSync()
+        sync.created("a")
+        sync.dirty("a")
+        val release = CompletableDeferred<Unit>()
+        val first = launch(start = CoroutineStart.UNDISPATCHED) { sync.history("a") { release.await(); true } }
+        val queued = launch(start = CoroutineStart.UNDISPATCHED) { sync.history("a") { fail("stale read") } }
+        sync.closed("a")
+        sync.subscribe("a") { true }
+        release.complete(Unit)
+        joinAll(first, queued)
+        assertFalse(sync.isCurrent("a"))
+        sync.history("a") { true }
+        assertTrue(sync.isCurrent("a"))
+    }
+
     @Test fun `clearing local history retains subscriptions but requires fresh snapshots`() = runTest {
         val sync = SessionSync()
         sync.created("a")

@@ -65,6 +65,36 @@ class TaskNotificationTrackerTest {
         assertEquals(listOf(TaskNotice.Result(host, "t1", "Fix reconnect", "dev box", failed = true)), notices)
     }
 
+    @Test fun writerConflictSilentlyRetiresAnExistingApprovalAction() {
+        val tracker = TaskNotificationTracker()
+        val active = state(approvals = listOf(approval("e1")))
+        val readOnly = active.copy(workspaces = mapOf(host to active.workspace.copy(
+            threadProblems = mapOf(thread.id to ThreadProblem("busy", writerConflict = true)))))
+        val first = tracker.update(active, foreground = false).single() as TaskNotice.Attention
+        assertTrue(first.canApproveDirectly)
+        val locked = tracker.update(readOnly, foreground = false).single() as TaskNotice.Attention
+        assertTrue(locked.silent && !locked.canApproveDirectly)
+        assertTrue(tracker.update(readOnly, foreground = false).isEmpty())
+        val restored = tracker.update(active, foreground = false).single() as TaskNotice.Attention
+        assertTrue(restored.silent && restored.canApproveDirectly)
+    }
+
+    @Test fun reconnectIntoReadOnlyRetiresTheOldRequestUntilItIsReplayed() {
+        val tracker = TaskNotificationTracker()
+        val posted = tracker.update(state(approvals = listOf(approval("old"))), false).single()
+        val waiting = state(syncing = setOf(thread.id))
+        assertTrue(tracker.update(waiting, false).isEmpty())
+        val locked = waiting.copy(workspaces = mapOf(host to waiting.workspace.copy(
+            threadProblems = mapOf(thread.id to ThreadProblem("busy", writerConflict = true)))))
+        val passive = tracker.update(locked, false).single() as TaskNotice.Attention
+        assertEquals(posted.tag, passive.tag)
+        assertTrue(passive.silent && !passive.canApproveDirectly && passive.requestKey == null && passive.detail == null)
+        assertTrue(tracker.update(locked, false).isEmpty())
+        val replay = tracker.update(state(approvals = listOf(approval("new"))), false).single() as TaskNotice.Attention
+        assertTrue(replay.silent && replay.canApproveDirectly)
+        assertEquals("new:7", replay.requestKey)
+    }
+
     @Test fun approvalAlertsOnceSurvivesReconnectAndClosesWhenResolved() {
         val tracker = TaskNotificationTracker()
         tracker.update(state(), foreground = false)
