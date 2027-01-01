@@ -33,11 +33,16 @@ import dev.remotegpt.client.*
 import kotlinx.coroutines.*
 
 @Composable fun HostEditor(editor: HostEditorViewModel, vm: WorkbenchViewModel, snackbar: SnackbarHostState? = null,
-    backLabel: String = tr(R.string.ui_back_to_servers), overviewOnly: Boolean = false, onClose: () -> Unit) {
+    backLabel: String = tr(R.string.ui_back_to_servers), overviewOnly: Boolean = false, creating: Boolean = false, onClose: () -> Unit) {
     val profile = editor.profile ?: return
+    val opened = if (creating) null else (editor.originalProfile ?: return)
+    val state by vm.state.collectAsStateWithLifecycle()
+    val current = state.profiles.firstOrNull { it.id == profile.id }
+    val outdated = !HostProfilePolicy.matchesEditor(profile.id, opened, current)
     var loadError by remember(profile.id) { mutableStateOf<String?>(null) }
     val needsCredentials = !overviewOnly || editor.section == HostEditorSection.AUTH || editor.section == HostEditorSection.JUMP_AUTH
-    LaunchedEffect(profile.id, needsCredentials) {
+    LaunchedEffect(profile.id, needsCredentials, outdated) {
+        if (outdated) return@LaunchedEffect
         if (!needsCredentials) {
             editor.skipCredentialLoad()
             return@LaunchedEffect
@@ -46,16 +51,15 @@ import kotlinx.coroutines.*
         catch (e: CancellationException) { throw e }
         catch (_: Exception) { loadError = tr(R.string.ui_saved_credentials_cannot_be_decrypted_import_them) }
     }
-    val state by vm.state.collectAsStateWithLifecycle()
-    HostEditorForm(editor, existing = state.profiles.any { it.id == profile.id },
+    HostEditorForm(editor, existing = opened != null, outdated = outdated,
         reconnect = state.workspaces[profile.id]?.connection?.let { it != ConnectionStatus.OFFLINE } == true,
         loadError = loadError, snackbar = snackbar, backLabel = backLabel, overviewOnly = overviewOnly, onClose = onClose,
-        onSave = { value, secrets, done -> vm.saveProfile(value, secrets, done); Unit },
-        onDelete = { vm.deleteProfile(profile); onClose() })
+        onSave = { value, secrets, done -> vm.saveProfile(value, secrets, opened, done); Unit },
+        onDelete = { if (opened != null) vm.deleteProfile(opened); onClose() })
 }
 
 /** All sections edit one draft. The entry page owns Save, and Back retraces the actual navigation path. */
-@Composable fun HostEditorForm(editor: HostEditorViewModel, existing: Boolean = false, reconnect: Boolean = false,
+@Composable fun HostEditorForm(editor: HostEditorViewModel, existing: Boolean = false, reconnect: Boolean = false, outdated: Boolean = false,
     loadError: String? = null, snackbar: SnackbarHostState? = null,
     backLabel: String = tr(R.string.ui_back_to_servers), overviewOnly: Boolean = false, onClose: () -> Unit,
     onSave: (HostProfile, Map<String, Credential>, (Boolean) -> Unit) -> Unit, onDelete: () -> Unit = {}) {
@@ -91,10 +95,7 @@ import kotlinx.coroutines.*
         val target = editor.importTarget
         if (uri != null) scope.launch {
             try {
-                val text = withContext(Dispatchers.IO) { context.contentResolver.openInputStream(uri)?.use { stream ->
-                    readLimited(stream, 65536).decodeToString()
-                } ?: error(tr(R.string.ui_cannot_read_private_key)) }
-                require(text.contains("PRIVATE KEY")) { tr(R.string.ui_select_a_private_key_not_a_pub) }
+                val text = readPrivateKeyDocument(context.contentResolver, uri)
                 // A picker result must never attach to a removed hop or a different draft.
                 val current = editor.profile
                 if (current?.id == profile.id && (current.jumps + current.endpoint).any { it.credentialId == target }) {
@@ -103,7 +104,8 @@ import kotlinx.coroutines.*
                     error = null
                 }
             } catch (e: CancellationException) { throw e }
-            catch (e: Exception) { error = e.message }
+            catch (_: IllegalArgumentException) { error = tr(R.string.ui_select_a_private_key_not_a_pub) }
+            catch (_: Exception) { error = tr(R.string.ui_cannot_read_private_key) }
         }
     }
     val endpoint = if (section == HostEditorSection.JUMP || section == HostEditorSection.JUMP_AUTH)
@@ -160,7 +162,10 @@ import kotlinx.coroutines.*
             }
         }, colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background))
     }, bottomBar = {
-        if (editor.atEntryPage || redirectedBySave) Surface {
+        if (outdated && !saving) Surface {
+            Text(tr(R.string.ssh_edit_outdated), Modifier.fillMaxWidth().navigationBarsPadding().padding(20.dp),
+                color = MaterialTheme.colorScheme.error)
+        } else if (editor.atEntryPage || redirectedBySave) Surface {
             Button(onClick = ::save, enabled = !editor.loading && !saving,
                 modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp).heightIn(min = 48.dp)) {
                 Text(tr(if (saving) R.string.ui_saving else R.string.ui_save_connection))
@@ -190,7 +195,7 @@ import kotlinx.coroutines.*
                                     if (profile.codexPath == "codex" && profile.defaultCwd.isBlank() && profile.socketPath.isBlank()) null else tr(R.string.ui_custom_configuration), enabled = !saving) { navigate(HostEditorSection.REMOTE) }
                             }
                         }
-                        if (existing) TextButton(onClick = { deleting = true }, enabled = !saving) {
+                        if (existing) TextButton(onClick = { deleting = true }, enabled = !saving && !outdated) {
                             Icon(WorkbenchIcons.Trash, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.error)
                             Spacer(Modifier.width(8.dp))
                             Text(tr(R.string.ui_delete_server_connection), color = MaterialTheme.colorScheme.error)
@@ -245,7 +250,7 @@ import kotlinx.coroutines.*
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                (error ?: loadError)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                if (!outdated) (error ?: loadError)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             }
         }
     }
@@ -256,7 +261,7 @@ import kotlinx.coroutines.*
             }
         },
         dismissButton = { TextButton(onClick = { discarding = false }) { Text(tr(R.string.ui_cancel)) } })
-    if (deleting) AlertDialog(onDismissRequest = { deleting = false }, title = { Text(tr(R.string.ui_delete_server_connection_160)) },
+    if (deleting && !outdated) AlertDialog(onDismissRequest = { deleting = false }, title = { Text(tr(R.string.ui_delete_server_connection_160)) },
         text = { Text(tr(R.string.ui_this_removes_the_connection_and_credentials_saved)) },
         confirmButton = {
             TextButton(onClick = onDelete, colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)) {
@@ -348,7 +353,7 @@ internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Cr
     }
 }
 
-@Composable private fun SecretField(value: String, onChange: (String) -> Unit, label: Int, enabled: Boolean) {
+@Composable internal fun SecretField(value: String, onChange: (String) -> Unit, label: Int, enabled: Boolean) {
     var visible by remember { mutableStateOf(false) }
     OutlinedTextField(
         value = value,

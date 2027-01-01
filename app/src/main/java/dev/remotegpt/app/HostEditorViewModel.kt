@@ -29,9 +29,10 @@ class HostEditorViewModel(private val saved: SavedStateHandle) : ViewModel() {
         private set
     var saving by mutableStateOf(false)
     private var loaded = false
-    private var originalProfile: HostProfile? = saved.get<String>(ORIGINAL)?.let {
+    internal var originalProfile: HostProfile? = saved.get<String>(ORIGINAL)?.let {
         runCatching { wireJson.decodeFromString<HostProfile>(it) }.getOrNull()
     } ?: profile
+        private set
     private var originalCredentials: Map<String, Credential> = emptyMap()
     var section by mutableStateOf(runCatching { HostEditorSection.valueOf(saved[SECTION] ?: "BASIC") }.getOrDefault(HostEditorSection.BASIC))
         private set

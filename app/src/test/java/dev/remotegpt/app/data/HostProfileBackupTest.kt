@@ -103,6 +103,21 @@ class HostProfileBackupTest {
         }
     }
 
+    @Test fun v1RejectsControlCharactersAndExcessiveJumpChainsForImportAndExport() {
+        val json = HostProfileBackup.encode(listOf(profile)).decodeToString()
+        val corrupt = listOf("Example server", "alice", "first.example", "/opt/bin/codex", "/tmp/codex.sock",
+            "/home/operator/project").map { text -> json.replace(text, text + "\\u0000") }
+        for (data in corrupt) {
+            assertThrows(IllegalArgumentException::class.java) { HostProfileBackup.decode(data.byteInputStream()) }
+        }
+        for (host in listOf(profile.copy(name = "Misleading\nname"), profile.copy(jumps = List(33) { profile.jumps.first() }))) {
+            assertThrows(IllegalArgumentException::class.java) { HostProfileBackup.encode(listOf(host)) }
+        }
+        val limit = profile.copy(jumps = List(32) { profile.jumps.first() })
+        val max = HostProfileBackup.encode(listOf(limit))
+        assertEquals(32, HostProfileBackup.decode(max.inputStream()).newProfiles(emptyList()).single().jumps.size)
+    }
+
     @Test fun decodeRejectsOversizedFiles() {
         val oversized = ByteArray(1024 * 1024 + 1) { ' '.code.toByte() }
         assertThrows(IllegalArgumentException::class.java) { HostProfileBackup.decode(oversized.inputStream()) }

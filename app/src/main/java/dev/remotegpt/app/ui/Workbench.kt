@@ -107,8 +107,8 @@ import java.util.UUID
     }
     val saveFile = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("*/*")) { uri -> if (uri != null && pendingDownload.isNotBlank()) vm.download(pendingDownload, uri) }
     val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { it?.let(vm::exportDiagnostics) }
-    val exportServerBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { it?.let(vm::exportServerBackup) }
-    val importServerBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { it?.let(vm::importServerBackup) }
+    val backups = rememberBackupActions(vm)
+    val openConfig = rememberSshConfigImport(vm)
 
     LaunchedEffect(state.message) { state.message?.let { snackbars.showSnackbar(it, withDismissAction = true); if (vm.state.value.message == it) vm.message(null) } }
     LaunchedEffect(state.archiveUndo?.token) {
@@ -169,7 +169,7 @@ import java.util.UUID
     if (shown.startsWith("editor:")) {
         if (editProfile != null) HostEditor(hostEditor, vm, snackbar = snackbars,
             backLabel = tr(if (settingsHostId == editProfile.id) R.string.ui_back_to_server_settings else R.string.ui_back_to_servers),
-            overviewOnly = hostEditorMode == "overview", onClose = hostEditor::close)
+            overviewOnly = hostEditorMode == "overview", creating = hostEditorMode == "full", onClose = hostEditor::close)
     }
     else if (shown == "settings") SettingsScreen(state.theme, state.profiles.size, state.keepAliveRequested, onBack = { showSettings = false },
         onTheme = vm::theme, onHosts = { showSettings = false; showHosts = true },
@@ -184,8 +184,7 @@ import java.util.UUID
         onBack = { showHosts = false; settingsHostId = null; showSettings = true },
         onOpen = { settingsHostId = it.id; showHosts = false },
         onAdd = { hostEditorMode = "full"; hostEditor.open(HostProfile()) },
-        onExport = { exportServerBackup.launch("ghub-ssh-servers.json") },
-        onImport = { importServerBackup.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+        onExport = backups.plain, onFullExport = backups.full, onImport = backups.restore, onConfig = openConfig,
         snackbar = snackbars)
     else if (shown.startsWith("host:")) { if (settingsHost != null) HostDetailsScreen(settingsHost, settingsWorkspace,
         onBack = { settingsHostId = null; showHosts = true }, onEdit = { hostEditorMode = "overview"; hostEditor.open(settingsHost) },

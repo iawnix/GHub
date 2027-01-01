@@ -221,7 +221,7 @@
     <string name="ui_connection_overview" formatted="false">Connection overview</string>
     <string name="ui_servers" formatted="false">Servers</string>
     <string name="ui_server_backup_actions">SSH backup options</string>
-    <string name="ui_export_server_backup">Export SSH backup</string>
+    <string name="ui_export_server_backup">Export SSH settings (no credentials)</string>
     <string name="ui_import_server_backup">Restore SSH backup</string>
     <string name="ui_server_backup_exported">SSH backup saved without passwords, private keys or passphrases.</string>
     <string name="ui_server_backup_export_failed">Could not save the SSH backup.</string>

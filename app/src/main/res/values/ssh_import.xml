@@ -1,0 +1,47 @@
+<resources>
+    <string name="backup_full">Encrypted full backup</string>
+    <string name="backup_password">Backup password</string>
+    <string name="backup_repeat">Repeat password</string>
+    <string name="backup_secret_hint">Includes stored passwords, private keys and passphrases. Use a separate password of 10 or more characters. It cannot be recovered.</string>
+    <string name="backup_encrypted_hint">Enter the independent backup password to restore settings and saved credentials.</string>
+    <string name="backup_plain_hint">Settings only. Check the source and remote executable before connecting.</string>
+    <string name="backup_overwrite">Overwrite matching connections</string>
+    <string name="backup_overwrite_hint">Updates offline connections with the same name, endpoint, user, authentication and jump route. Included credentials replace existing ones. Missing credentials are kept.</string>
+    <string name="backup_merge_hint">Merge and skip identical settings. Choose overwrite to restore credentials for existing connections.</string>
+    <string name="backup_full_saved">Saved encrypted backup. Keep the password separately.</string>
+    <string name="backup_busy">SSH settings are busy. Try again shortly.</string>
+    <string name="backup_bad_password">Incorrect password or damaged backup. No changes made.</string>
+    <string name="backup_disconnect">Disconnect matching servers before overwriting, or merge instead.</string>
+    <string name="backup_import_plain">Added %1$d, updated %2$d, skipped %3$d. Supply missing credentials before connecting.</string>
+    <string name="backup_import_full">Added %1$d, updated %2$d, skipped %3$d. Restored available credentials.</string>
+    <string name="backup_ambiguous">Several connections match. No changes made. Merge instead or give connections distinct names.</string>
+    <string name="backup_cleanup_failed">Connections restored. Some old credentials could not be removed from encrypted storage.</string>
+    <string name="ssh_config_import">Import SSH config</string>
+    <string name="ssh_config_review">Review connections</string>
+    <string name="ssh_config_choose">Selected %1$d of %2$d. Review the addresses and jump hosts before continuing.</string>
+    <plurals name="ssh_config_partial">
+        <item quantity="one">Skipped %1$d entry. Only common connection settings and the first identity file are supported. Includes, commands and agent forwarding are not run.</item>
+        <item quantity="other">Skipped %1$d entries. Only common connection settings and the first identity file are supported. Includes, commands and agent forwarding are not run.</item>
+    </plurals>
+    <string name="ssh_config_clear">Clear selection</string>
+    <string name="ssh_config_user">Username for hosts missing User</string>
+    <plurals name="ssh_config_confirm">
+        <item quantity="one">Add up to %1$d connection. Matching connections will be skipped. Check authentication before connecting.</item>
+        <item quantity="other">Add up to %1$d connections. Matching connections will be skipped. Check authentication before connecting.</item>
+    </plurals>
+    <string name="ssh_config_key_hint">Choose the folder containing your keys to match filenames for selected hosts and jump hosts, or pick files individually. Enable hidden files if needed. GHub encrypts saved keys after you confirm.</string>
+    <string name="ssh_config_unlink">Remove selection</string>
+    <string name="ssh_config_save">Import</string>
+    <string name="ssh_config_next">Continue</string>
+    <plurals name="ssh_config_result">
+        <item quantity="one">Added %1$d, skipped %2$d. Missing private keys on %3$d endpoint.</item>
+        <item quantity="other">Added %1$d, skipped %2$d. Missing private keys on %3$d endpoints.</item>
+    </plurals>
+    <string name="ssh_config_failed">Cannot import. Select a UTF-8 SSH config with named Host entries (up to 512 KiB).</string>
+    <string name="ssh_link_folder">Link keys from a folder</string>
+    <string name="ssh_link_result">Linked keys for %1$d of %2$d. Check the list below and pick any missing keys individually.</string>
+    <string name="ssh_link_failed">Could not read the folder. Choose another folder or select keys individually.</string>
+    <string name="ssh_config_select_all">Select all</string>
+    <string name="ssh_config_key_limit">Too much key data for one import. Select fewer connections or unlink some keys.</string>
+    <string name="ssh_edit_outdated">Connection settings changed. Reopen this connection to edit the latest settings.</string>
+</resources>

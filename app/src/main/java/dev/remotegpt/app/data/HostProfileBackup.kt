@@ -15,14 +15,23 @@ internal class HostProfileBackup private constructor(
     private val version: Int,
     private val profiles: List<Profile>,
 ) {
-    fun newProfiles(existing: List<HostProfile>): List<HostProfile> = buildList {
+    fun newProfiles(existing: List<HostProfile>) = indexedProfiles(existing).map { it.value }
+
+    // Encrypted backups store credentials in a separate list at the original profile index.
+    internal fun indexedProfiles(existing: List<HostProfile>): List<IndexedValue<HostProfile>> = buildList {
         // Identical settings can belong to separate connections and credentials.
         val matches = existing.groupingBy(::backupProfile).eachCount().toMutableMap()
-        for (profile in profiles) {
+        for ((index, profile) in profiles.withIndex()) {
             val count = matches[profile] ?: 0
             if (count > 0) matches[profile] = count - 1
-            else add(profile.toHostProfile())
+            else add(IndexedValue(index, profile.toHostProfile()))
         }
+    }
+
+    internal val profileCount get() = profiles.size
+
+    internal fun validateCredentialCounts(counts: List<Int>) {
+        require(profiles.size == counts.size && profiles.indices.all { counts[it] == profiles[it].jumps.size + 1 })
     }
 
     // Keep the backup schema independent of device-specific profile and credential IDs.
@@ -42,8 +51,12 @@ internal class HostProfileBackup private constructor(
 
         fun validate() {
             require(name.isNotBlank())
-            require(codexPath.isNotBlank() && '\n' !in codexPath)
-            require((jumps + endpoint).all { it.host.isNotBlank() && it.username.isNotBlank() && it.port in 1..65535 })
+            require(codexPath.isNotBlank())
+            require(listOf(name, codexPath, socketPath, defaultCwd).all { value -> value.none(Char::isISOControl) })
+            require(jumps.size <= 32 && (jumps + endpoint).all {
+                it.host.isNotBlank() && it.username.isNotBlank() && it.port in 1..65535 &&
+                    it.host.none(Char::isISOControl) && it.username.none(Char::isISOControl)
+            })
         }
     }
 

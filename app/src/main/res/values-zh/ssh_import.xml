@@ -1,0 +1,44 @@
+<resources>
+    <string name="backup_full">加密完整备份</string>
+    <string name="backup_password">备份密码</string>
+    <string name="backup_repeat">确认备份密码</string>
+    <string name="backup_secret_hint">包含已保存的密码、私钥和私钥口令。请设置至少 10 个字符的独立备份密码，遗失后无法找回。</string>
+    <string name="backup_encrypted_hint">输入独立的备份密码，恢复连接及已保存的凭据。</string>
+    <string name="backup_plain_hint">普通备份只含连接配置。请确认文件来源可信，连接前核对远端程序路径。</string>
+    <string name="backup_overwrite">覆盖匹配的连接</string>
+    <string name="backup_overwrite_hint">仅更新名称、主机、端口、用户、认证方式和跳板路径都相同的离线连接。已有凭据仅在备份提供对应凭据时替换。</string>
+    <string name="backup_merge_hint">默认合并，跳过配置完全相同的连接。如需为已有连接恢复凭据，请勾选覆盖。</string>
+    <string name="backup_full_saved">加密完整备份已保存，请分开保管备份密码。</string>
+    <string name="backup_busy">正在处理 SSH 设置，请稍后重试。</string>
+    <string name="backup_bad_password">备份密码错误或文件损坏，未修改现有连接。</string>
+    <string name="backup_disconnect">请先断开要覆盖的服务器，或取消勾选覆盖后合并。</string>
+    <string name="backup_import_plain">新增 %1$d 个，更新 %2$d 个，跳过 %3$d 个。连接前请补齐凭据。</string>
+    <string name="backup_import_full">新增 %1$d 个，更新 %2$d 个，跳过 %3$d 个。已恢复备份中可用的凭据。</string>
+    <string name="backup_ambiguous">存在多个匹配项。未修改连接，请改用合并或先区分同名连接。</string>
+    <string name="backup_cleanup_failed">连接已恢复，但部分旧凭据未能从加密存储中移除。</string>
+    <string name="ssh_config_import">导入 SSH config</string>
+    <string name="ssh_config_review">确认连接与私钥</string>
+    <string name="ssh_config_choose">已选 %1$d / %2$d。请核对主机地址和跳板路径。</string>
+    <plurals name="ssh_config_partial">
+        <item quantity="other">已跳过 %1$d 项。仅提取常用连接参数与首个私钥路径。不执行 Include、命令或代理转发。</item>
+    </plurals>
+    <string name="ssh_config_clear">取消全选</string>
+    <string name="ssh_config_user">缺少 User 时使用的用户名</string>
+    <plurals name="ssh_config_confirm">
+        <item quantity="other">将新增最多 %1$d 个连接，跳过已存在的配置。连接前请核对认证方式。</item>
+    </plurals>
+    <string name="ssh_config_key_hint">选择私钥所在文件夹，按文件名匹配所选主机和跳板机的私钥。必要时开启「显示隐藏文件」。也可逐个选择。确认导入后，GHub 会加密保存私钥副本。</string>
+    <string name="ssh_config_unlink">取消关联</string>
+    <string name="ssh_config_save">确认导入</string>
+    <string name="ssh_config_next">下一步</string>
+    <plurals name="ssh_config_result">
+        <item quantity="other">已新增 %1$d 个，跳过 %2$d 个。还有 %3$d 处需补充私钥。</item>
+    </plurals>
+    <string name="ssh_config_failed">导入失败，请选择含具体 Host 别名的 UTF-8 SSH config 文件（不超过 512 KiB）。</string>
+    <string name="ssh_link_folder">从文件夹关联私钥</string>
+    <string name="ssh_link_result">本次已关联 %1$d / %2$d 个路径。请在下方核对，未匹配的私钥可单独选择。</string>
+    <string name="ssh_link_failed">无法读取文件夹，请重新选择或逐个选择私钥。</string>
+    <string name="ssh_config_select_all">全选</string>
+    <string name="ssh_config_key_limit">本次导入的密钥数据过多，请减少连接数量或取消部分私钥关联。</string>
+    <string name="ssh_edit_outdated">连接设置已更新。请退出编辑并重新打开此连接，再修改最新设置。</string>
+</resources>

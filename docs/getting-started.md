@@ -37,7 +37,7 @@ codex --remote unix:///absolute/path/to/app-server.sock
 
 通过 npm 或用户级工具安装的 Codex 可能不在 SSH 非交互环境的 `PATH` 中。遇到「找不到 Codex」时，填写可执行文件的绝对路径，例如 `/home/user/.local/bin/codex`。
 
-首页左上角切换服务器；添加、编辑和连接管理统一位于设置。
+首页左上角切换服务器；添加、编辑和连接管理统一位于设置。另见[导入 OpenSSH 配置与备份 SSH 连接](ssh-portability.md)。
 
 ## 项目与会话
 
