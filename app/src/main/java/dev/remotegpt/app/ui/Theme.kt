@@ -31,6 +31,22 @@ private val DarkSemanticColors = WorkbenchSemanticColors(
     interactiveOutline = Color(0xFF8D949F),
 )
 
+/** Foreground colors shared by code spans, patch gutters and execution state. */
+@Immutable
+internal data class SessionColors(
+    val added: Color, val removed: Color, val path: Color, val keyword: Color, val literal: Color,
+)
+
+private val LightSessionColors = SessionColors(
+    added = Color(0xFF126731), removed = Color(0xFFAC2635), path = Color(0xFF075FA6),
+    keyword = Color(0xFF7240AE), literal = Color(0xFF90510A),
+)
+private val DarkSessionColors = SessionColors(
+    added = Color(0xFF7BE396), removed = Color(0xFFFF9299), path = Color(0xFF84C5FF),
+    keyword = Color(0xFFC9A8FF), literal = Color(0xFFFFC477),
+)
+@Composable internal fun sessionColors() = if (LocalWorkbenchDarkTheme.current) DarkSessionColors else LightSessionColors
+
 /** Resolved once for Compose surfaces, system bars and embedded native views. */
 internal val LocalWorkbenchDarkTheme = staticCompositionLocalOf { false }
 

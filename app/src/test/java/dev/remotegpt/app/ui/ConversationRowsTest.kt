@@ -6,6 +6,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConversationRowsTest {
+    @Test fun imageViewsJoinToolsButAttachmentsAndQuestionsStayVisible() {
+        val user = TimelineItem("u", "t", "userMessage", "inspect", imagePaths = listOf("/a.png"))
+        val images = List(23) { TimelineItem("i$it", "t", "imageView", "", imagePaths = listOf("/$it.png")) }
+        val job = TimelineItem("cmd", "t", "commandExecution", "failed", failed = true)
+        val question = TimelineItem("q", "t", "agentMessage", "", questions = listOf(dev.remotegpt.client.AsyncUserQuestion("?", listOf("ok"))))
+        val answer = TimelineItem("a", "t", "agentMessage", "Done", true, imagePaths = listOf("/result.png"))
+        fun rows(items: List<TimelineItem>) = buildConversationRows(items.groupBy { it.turnId }.entries.toList(),
+            emptyMap(), "t", null, "inProgress")
+        val first = rows(listOf(user) + images)
+        assertEquals(listOf("user:1:tu", "execution:t"), first.map { it.key })
+        val result = rows(listOf(user) + images + listOf(job, question, answer))
+        val execution = result.filterIsInstance<ConversationRow.Execution>().single()
+        assertEquals(images + job, execution.items)
+        assertEquals(23, execution.imageCount)
+        assertEquals(first.last().key, execution.key)
+        assertEquals(user, result.filterIsInstance<ConversationRow.User>().single().item)
+        assertEquals(question, result.filterIsInstance<ConversationRow.Question>().single().item)
+        assertEquals(answer, result.filterIsInstance<ConversationRow.AssistantFallback>().single().item)
+    }
+
+    @Test fun largeToolBurstsUseOneStableRowBeforeProgressAndKeepGeneratedImagesSeparate() {
+        val tools = List(10_000) { TimelineItem("$it", "t", "imageView", "", true) }
+        val answer = TimelineItem("text", "t", "agentMessage", "Work in progress", true)
+        val output = TimelineItem("output", "t", "imageGeneration", "", true, imagePaths = listOf("/output.png"))
+        val rows = buildConversationRows(
+            listOf(java.util.AbstractMap.SimpleEntry("t", listOf(tools.first(), answer) + tools.drop(1) + output)),
+            emptyMap(), "t", null, "inProgress",
+        )
+        assertEquals(listOf("execution:t", "assistant:${answer.identityKey}:fallback", "image:${output.identityKey}"),
+            rows.map { it.key })
+        assertEquals(tools, (rows.first() as ConversationRow.Execution).items)
+        assertEquals(output, (rows.last() as ConversationRow.Image).item)
+    }
+
+    @Test fun completedCommandsInActiveHistoryAreNotPresentedAsRunning() {
+        val event = TimelineItem("1", "t", "commandExecution", "", complete = false, executionStatus = "completed")
+        assertTrue(!event.isRunningCommand())
+        assertTrue(event.copy(executionStatus = "inProgress").isRunningCommand())
+    }
+
     @Test fun planBlocksStayVisibleOutsideExecutionSummary() {
         val plan = TimelineItem("plan", "turn", "plan", "Step one", complete = true)
         val tool = TimelineItem("tool", "turn", "commandExecution", "ls", complete = true)

@@ -10,6 +10,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ConversationCacheTest {
+    @Test fun shortenedFileListsRemainMarkedAfterBothCacheFormatsAndRepeatedSaves() {
+        val edits = List(9) { FileEdit("file$it", "+line") }
+        val item = TimelineItem("change", "turn", "fileChange", "", fileEdits = edits)
+        val original = Conversation("t", listOf(item, item.copy(id = "exact", fileEdits = edits.take(8))))
+        val cached = decodeConversationCache(encodeConversationCache(original))!!
+        assertEquals(edits.take(8), cached.items.first().fileEdits)
+        assertTrue(cached.items.first().fileEditsTruncated)
+        assertFalse(cached.items.last().fileEditsTruncated)
+        assertEquals(cached, planConversationCache(null, original).snapshot)
+        assertEquals(cached, decodeConversationCache(encodeConversationCache(cached)))
+    }
+
     @Test fun truncatedCacheRebuildsPaginationAndCanReachEveryEarlierTurn() {
         fun items(start: Int, end: Int) = (start..end).map { TimelineItem("i$it", "t$it", "agentMessage", "body$it", true) }
         val original = Conversation("thread", items(1, 100), nextCursor = "before-t1")
@@ -61,6 +73,59 @@ class ConversationCacheTest {
         assertEquals(output.takeLast(8192), cached.text)
         assertTrue(cached.commandExecution!!.outputTruncated)
         assertEquals(0, cached.commandExecution?.exitCode)
+    }
+
+    @Test fun cachedCommandAndPatchTailsNeverStartWithHalfAnEmoji() {
+        val tail = "x".repeat(8_191)
+        val output = "😀" + tail
+        val command = TimelineItem("cmd", "turn", "commandExecution", output, true,
+            commandExecution = CommandExecutionDetails("run"))
+        val change = TimelineItem("file", "turn", "fileChange", output, true,
+            fileEdits = listOf(FileEdit("a", output, "add")))
+        val original = Conversation("thread", listOf(command, change))
+        val cached = planConversationCache(null, original).snapshot
+        assertEquals(tail, cached.items.first().text)
+        assertTrue(cached.items.first().commandExecution!!.outputTruncated)
+        assertEquals(tail, cached.items.last().text)
+        val edit = cached.items.last().fileEdits.single()
+        assertEquals(tail, edit.diff)
+        assertTrue(edit.truncated)
+        assertNull(edit.lineCounts)
+        val rows = encodeConversationCache(original).map { it.toByteArray().toString(Charsets.UTF_8) }
+        assertEquals(cached, decodeConversationCache(rows))
+        assertEquals(cached, compactConversation(cached))
+    }
+
+    @Test fun intactEmojiAtTheCacheBoundaryIsRetainedWithAccurateFlags() {
+        val exact = "😀" + "x".repeat(8_190)
+        val command = TimelineItem("cmd", "turn", "commandExecution", exact, true,
+            commandExecution = CommandExecutionDetails("run"))
+        val change = TimelineItem("file", "turn", "fileChange", "", true,
+            fileEdits = listOf(FileEdit("a", exact, "add")))
+        val original = Conversation("thread", listOf(command, change))
+        assertEquals(original, compactConversation(original))
+        val longer = change.copy(fileEdits = listOf(FileEdit("a", "x" + exact, "add")))
+        val cached = compactConversation(original.copy(items = listOf(command.copy(text = "x" + exact), longer)))
+        assertEquals(exact, cached.items.first().text)
+        assertTrue(cached.items.first().commandExecution!!.outputTruncated)
+        assertEquals(exact, cached.items.last().fileEdits.single().diff)
+        assertNull(cached.items.last().fileEdits.single().lineCounts)
+    }
+
+    @Test fun incompletePatchesCannotReportEvenRecognizableLinesAsFullCounts() {
+        val diff = "x".repeat(8_193) + "\n@@ -1 +1 @@\n-old\n+new\n"
+        val edits = listOf("add", "delete", "update").map { FileEdit(it, diff, it) }
+        val item = TimelineItem("file", "turn", "fileChange", "", true, fileEdits = edits)
+        val cached = decodeConversationCache(encodeConversationCache(Conversation("thread", listOf(item))))!!
+        val files = cached.items.single()
+        assertFalse(files.fileEditsTruncated)
+        assertEquals(3, files.fileEdits.size)
+        for (edit in files.fileEdits) {
+            assertEquals(diff.takeLast(8_192), edit.diff)
+            assertTrue(edit.truncated)
+            assertNull(edit.lineCounts)
+        }
+        assertEquals(cached, planConversationCache(null, cached).snapshot)
     }
 
     @Test fun longMarkdownSurvivesDiskChunksWithFencesAndUnicodeIntact() {

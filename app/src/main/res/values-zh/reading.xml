@@ -1,0 +1,20 @@
+<resources>
+    <string name="chat_prev">上一页</string>
+    <string name="chat_next">下一页</string>
+    <string name="chat_image_preview_missing">图片已生成，未提供预览路径。</string>
+    <string name="chat_generated_image">生成的图片</string>
+    <plurals name="chat_viewed_images">
+        <item quantity="other">查看了 %1$d 张图片</item>
+    </plurals>
+    <plurals name="chat_command_count">
+        <item quantity="other">执行了 %1$d 条命令</item>
+    </plurals>
+    <plurals name="chat_other_count">
+        <item quantity="other">其他事件 %1$d 条</item>
+    </plurals>
+    <string name="ui_cached_file_changes">仅缓存了部分文件修改，可刷新历史记录查看完整列表。</string>
+    <string name="chat_select_reply">选择原文</string>
+    <string name="chat_copy_selection">复制选区</string>
+    <string name="chat_select_hint">长按选择文字，拖到边缘可继续滚动。</string>
+    <string name="chat_select_all">全选</string>
+</resources>

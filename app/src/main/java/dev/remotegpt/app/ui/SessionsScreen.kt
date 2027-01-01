@@ -101,6 +101,7 @@ import dev.remotegpt.client.*
     val archived = state.thread?.archived == true
     val problem = ws.threadProblems[thread]
     val listState = rememberLazyListState()
+    val selection = remember(state.activeHost, thread) { ChatSelection() }
     var rename by remember { mutableStateOf(false) }
     var confirmRetry by remember { mutableStateOf(false) }
     // These values live in Workbench's per-host/per-thread SaveableStateProvider,
@@ -299,7 +300,11 @@ import dev.remotegpt.client.*
                     if (ws.permissionEditorThread == thread) PermissionPickerSheet(ws.permissions[thread] ?: PermissionSettings(),
                         onApply = { approval, sandbox -> vm.applyPermissions(approval, sandbox) }, onDismiss = { vm.showPermissionEditor(false) })
                 }) { listPadding, dockHeight ->
-                LazyColumn(Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize().workbenchBackdropSource().nestedScroll(scrollIntent), state = listState, contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyColumn(
+                    Modifier.align(Alignment.TopCenter).widthIn(max = 760.dp).fillMaxSize().workbenchBackdropSource()
+                        .nestedScroll(scrollIntent).chatSelectionInput(selection) { userScrolling = false; followingLatest = false },
+                    state = listState, contentPadding = listPadding, verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
                     if (state.conversation?.nextCursor != null) item(key = "control:older") { TextButton(onClick = { followingLatest = false; vm.loadOlder() }, modifier = Modifier.fillMaxWidth()) { Text(tr(R.string.ui_load_earlier_messages)) } }
                     if (ws.loadingHistory && timeline.isEmpty()) item(key = "control:syncing") {
                         SyncStatusRow(tr(R.string.ui_syncing_session_messages), Modifier.padding(vertical = 18.dp))
@@ -311,7 +316,7 @@ import dev.remotegpt.client.*
                     } }
                     items(rows, key = { it.key }, contentType = { it.contentType }) { row ->
                         ConversationRowContent(
-                            row = row,
+                            row = row, selection = selection,
                             preview = vm::previewImage,
                             turnStatus = turnStatus.takeIf { ws.results[thread]?.turnId == row.turnId },
                             syncing = outputSyncing,
@@ -319,6 +324,7 @@ import dev.remotegpt.client.*
                             imagePreviews = ws.imagePreviews,
                             imageLoading = ws.imageLoading,
                             onLoadImage = vm::loadImagePreview,
+                            onExpand = { followingLatest = false },
                             revision = revision.takeIf { row.turnId == editableMessage?.turnId || row.turnId == draft.edit?.turnId },
                         )
                     }
@@ -342,7 +348,8 @@ import dev.remotegpt.client.*
                         })
                     }
                 }
-                RiseIn(!followingLatest && !nearBottom && timeline.isNotEmpty(),
+                SelectionOverlay(selection, listState, listPadding)
+                RiseIn(!selection.active && !followingLatest && !nearBottom && timeline.isNotEmpty(),
                     Modifier.align(Alignment.BottomEnd).padding(bottom = dockHeight).padding(12.dp)) {
                     FilledTonalButton(
                         onClick = { userScrolling = false; followingLatest = true },

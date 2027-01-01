@@ -17,6 +17,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import com.mikepenz.markdown.annotator.annotatorSettings
+import com.mikepenz.markdown.annotator.buildMarkdownAnnotatedString
+import org.intellij.markdown.ast.findChildOfType
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.mikepenz.markdown.compose.MarkdownElement
@@ -95,27 +103,72 @@ private class ChatMarkdownState(initial: State = State.Loading()) : MarkdownStat
 }
 
 @Composable private fun StableMarkdownBlock(block: ChatMarkdownBlock, components: MarkdownComponents) {
-    MathMarkdownContent(block) { MarkdownElement(block.node, components, block.source) }
+    CompositionLocalProvider(LocalReplyBlock provides block) {
+        MathMarkdownContent(block.source, block.node) { MarkdownElement(block.node, components, block.source) }
+    }
+}
+
+// Decorate plain paths and paired diff stats without inserting characters.
+private val sessionReference = Regex(
+    """(?:^|[\s(（])((?:[.~]?/)?(?:[\w.-]{1,64}/){0,8}[\w.-]{1,96}\.(?:py|kt|sh|rs|cpp|json|ya?ml|md|tsx?|jsx?|toml|log|txt)(?::\d+)?)(?![\w./])""" +
+        """|(\+\d{1,8})[ \t]{1,4}([−-]\d{1,8})(?![\d.])""",
+)
+
+// Use the renderer's own annotator and MarkdownText so links, emphasis and inline
+// placeholders keep the same metrics and offsets as the text the user can see.
+@Composable private fun ChatText(
+    source: String, node: ASTNode, style: TextStyle, heading: Boolean = false, row: Int? = null,
+) {
+    val settings = annotatorSettings()
+    val annotated = buildAnnotatedString {
+        pushStyle(style.toSpanStyle())
+        buildMarkdownAnnotatedString(content = source, node = node, annotatorSettings = settings)
+        pop()
+    }
+    val syntax = sessionColors()
+    val text = remember(annotated, syntax) {
+        val matches = sessionReference.findAll(annotated.text.take(8192)).take(96)
+        buildAnnotatedString {
+            append(annotated)
+            for (match in matches) {
+                for (index in 1..3) {
+                    val range = match.groups[index]?.range ?: continue
+                    val color = when (index) { 1 -> syntax.path; 2 -> syntax.added; else -> syntax.removed }
+                    addStyle(SpanStyle(color = color), range.first, range.last + 1)
+                }
+            }
+        }
+    }
+    val target = rememberRenderedTarget(node, text.text, row = row)
+    val modifier = if (heading) Modifier.semantics { heading() } else Modifier
+    if (target == null) MarkdownText(text, modifier, style)
+    else MarkdownText(text, modifier.selectableRun(target), style, onTextLayout = { layout, _ -> target.layout = layout })
 }
 
 internal fun chatMarkdownComponents(): MarkdownComponents {
     lateinit var components: MarkdownComponents
-    fun mathWidth(component: MarkdownComponent): MarkdownComponent = { model -> MathInlineWidth { component(model) } }
+    fun heading(style: (MarkdownComponentModel) -> TextStyle): MarkdownComponent = { model ->
+        MathInlineWidth {
+            val node = model.node.findChildOfType(MarkdownTokenTypes.ATX_CONTENT)
+                ?: model.node.findChildOfType(MarkdownTokenTypes.SETEXT_CONTENT) ?: model.node
+            ChatText(model.content, node, style(model), heading = true)
+        }
+    }
     components = markdownComponents(
-        paragraph = mathWidth(CurrentComponentsBridge.paragraph),
-        heading1 = mathWidth(CurrentComponentsBridge.heading1),
-        heading2 = mathWidth(CurrentComponentsBridge.heading2),
-        heading3 = mathWidth(CurrentComponentsBridge.heading3),
-        heading4 = mathWidth(CurrentComponentsBridge.heading4),
-        heading5 = mathWidth(CurrentComponentsBridge.heading5),
-        heading6 = mathWidth(CurrentComponentsBridge.heading6),
-        setextHeading1 = mathWidth(CurrentComponentsBridge.setextHeading1),
-        setextHeading2 = mathWidth(CurrentComponentsBridge.setextHeading2),
+        paragraph = { model -> MathInlineWidth { ChatText(model.content, model.node, model.typography.paragraph) } },
+        heading1 = heading { it.typography.h1 },
+        heading2 = heading { it.typography.h2 },
+        heading3 = heading { it.typography.h3 },
+        heading4 = heading { it.typography.h4 },
+        heading5 = heading { it.typography.h5 },
+        heading6 = heading { it.typography.h6 },
+        setextHeading1 = heading { it.typography.h1 },
+        setextHeading2 = heading { it.typography.h2 },
         table = { ChatTable(it, components) },
         codeFence = { ChatCode(it, fenced = true) },
         codeBlock = { ChatCode(it, fenced = false) },
         custom = { type, model ->
-            if (type == MATH_DISPLAY) DisplayMath(model.content.substring(model.node.startOffset, model.node.endOffset))
+            if (type == MATH_DISPLAY) DisplayMath(model.content.substring(model.node.startOffset, model.node.endOffset), model.node)
             else model.node.children.forEach { MarkdownElement(it, components, model.content) }
         },
     )
@@ -131,7 +184,9 @@ internal fun chatMarkdownComponents(): MarkdownComponents {
         val end = node.children.firstOrNull { it.type == MarkdownTokenTypes.CODE_FENCE_END }?.startOffset?.minus(node.startOffset) ?: raw.length
         raw.substring(start.coerceAtMost(end), end)
     } else model.content.substring(node.startOffset, node.endOffset).lines().joinToString("\n") { it.removePrefix("    ") }
-    CodeBlock(code, language, language.ifBlank { tr(R.string.ui_code) })
+    CompositionLocalProvider(LocalCodeNode provides node) {
+        CodeBlock(code, language, language.ifBlank { tr(R.string.ui_code) })
+    }
 }
 
 @Composable private fun ChatTable(model: MarkdownComponentModel, components: MarkdownComponents, fullScreen: Boolean = false) {
@@ -186,12 +241,14 @@ internal fun chatMarkdownComponents(): MarkdownComponents {
                                     cells.getOrNull(column)?.let { cell ->
                                         // A cell is an inline container, not a list of separate
                                         // blocks. Keep links, emphasis and formulas on one text run.
-                                        MathInlineWidth {
-                                            MarkdownText(model.content, cell,
-                                                style = model.typography.table.copy(
-                                                    textAlign = alignment,
-                                                    fontWeight = if (isHeader) FontWeight.SemiBold else model.typography.table.fontWeight,
-                                                ))
+                                        MathMarkdownContent(model.content, cell) {
+                                            MathInlineWidth {
+                                                ChatText(model.content, cell,
+                                                    style = model.typography.table.copy(
+                                                        textAlign = alignment,
+                                                        fontWeight = if (isHeader) FontWeight.SemiBold else model.typography.table.fontWeight,
+                                                    ), row = row.startOffset)
+                                            }
                                         }
                                     }
                                 }
@@ -211,7 +268,7 @@ internal fun chatMarkdownComponents(): MarkdownComponents {
         val dialogSnackbars = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
         Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            CompositionLocalProvider(LocalWorkbenchMessage provides { msg ->
+            CompositionLocalProvider(LocalChatSelection provides null, LocalWorkbenchMessage provides { msg ->
                 scope.launch { dialogSnackbars.showSnackbar(msg, withDismissAction = true) }
             }) {
                 Scaffold(

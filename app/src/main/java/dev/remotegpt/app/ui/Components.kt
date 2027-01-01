@@ -161,7 +161,8 @@ internal val LocalSecureScreen = staticCompositionLocalOf<(Boolean) -> Unit> { {
     }
 }
 
-private val knownTimelineKinds = setOf(
+internal val knownTimelineKinds = dev.remotegpt.client.structuredToolKinds + setOf(
+    "imageGeneration",
     "userMessage", "agentMessage", "plan", "commandExecution",
     "fileChange", "imageView", "dynamicToolCall", "contextCompaction", "reasoning",
 )
@@ -194,7 +195,7 @@ private val knownTimelineKinds = setOf(
     val tool = item.kind !in setOf("userMessage", "agentMessage", "plan")
     // Tool output is secondary context. Keep command results, reasoning and
     // failures compact by default; the final assistant answer stays open.
-    var expanded by rememberSaveable(item.identityKey) { mutableStateOf(!tool || item.kind == "imageView") }
+    var expanded by rememberSaveable(item.identityKey) { mutableStateOf(!tool || item.kind == "imageView" || item.kind == "imageGeneration") }
     Column(Modifier.fillMaxWidth().padding(start = if (user) 32.dp else 0.dp), horizontalAlignment = if (user) Alignment.End else Alignment.Start) {
         val content: @Composable () -> Unit = {
             Column(Modifier.padding(horizontal = if (user) 14.dp else 0.dp, vertical = if (user) 12.dp else 0.dp)) {
@@ -216,8 +217,9 @@ private val knownTimelineKinds = setOf(
                         .heightIn(min = 48.dp).padding(vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(when (item.kind) { "fileChange" -> WorkbenchIcons.Difference; "commandExecution" -> WorkbenchIcons.Terminal; "imageView" -> WorkbenchIcons.Image; else -> WorkbenchIcons.Checklist }, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(when (item.kind) { "fileChange" -> tr(R.string.ui_file_changes); "commandExecution" -> tr(R.string.ui_command_execution); "imageView" -> tr(R.string.ui_image_view); "plan" -> tr(R.string.ui_execution_plan); "reasoning" -> tr(R.string.ui_reasoning_summary); "dynamicToolCall" -> item.dynamicToolCall?.displayName?.takeIf { it.isNotBlank() } ?: tr(R.string.ui_tool_call); else -> item.kind }, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Icon(when (item.kind) { "fileChange" -> WorkbenchIcons.Difference; "commandExecution" -> WorkbenchIcons.Terminal; "imageView", "imageGeneration" -> WorkbenchIcons.Image; else -> WorkbenchIcons.Checklist }, null, Modifier.size(16.dp),
+                        tint = if (item.kind == "commandExecution") sessionColors().path else sessionColors().keyword)
+                    Text(when (item.kind) { "fileChange" -> tr(R.string.ui_file_changes); "commandExecution" -> tr(R.string.ui_command_execution); "imageView" -> tr(R.string.ui_image_view); "imageGeneration" -> tr(R.string.chat_generated_image); "plan" -> tr(R.string.ui_execution_plan); "reasoning" -> tr(R.string.ui_reasoning_summary); "dynamicToolCall" -> item.dynamicToolCall?.displayName?.takeIf { it.isNotBlank() } ?: tr(R.string.ui_tool_call); else -> item.kind }, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     TaskStatusIcon(itemTaskStatus(item))
 
                     DisclosureChevron(expanded, WorkbenchIcons.ChevronRight, null, MaterialTheme.colorScheme.onSurfaceVariant)
@@ -226,8 +228,11 @@ private val knownTimelineKinds = setOf(
                 val details: @Composable () -> Unit = {
                     if (item.kind == "commandExecution") CommandExecutionContent(item)
                     else if (item.kind == "dynamicToolCall") DynamicToolCallContent(item)
+                    else if (item.kind in dev.remotegpt.client.structuredToolKinds) {
+                        CodeBlock(item.text, "json", item.kind, tr(R.string.ui_copy_record), initiallyWrapped = true)
+                    }
                     else if (questionReply != null) QuestionReplyContent(questionReply)
-                    else SelectionContainer {
+                    else ChatSelectionContainer {
                         if (item.kind in setOf("agentMessage", "plan")) {
                             key(item.identityKey) {
                                 StyledMarkdown(item.text.ifBlank { "…" }, item.complete, preparsedMarkdown as? PreparsedMarkdownBlock)
@@ -236,7 +241,16 @@ private val knownTimelineKinds = setOf(
                             val displayText = if (item.kind !in knownTimelineKinds) {
                                 tr(R.string.ui_unsupported_timeline_item, item.kind)
                             } else {
-                                item.text.ifBlank { if (item.imagePaths.isEmpty()) tr(R.string.ui_running) else tr(R.string.ui_image_attachment) }
+                                item.text.ifBlank {
+                                    val status = itemTaskStatus(item)
+                                    when {
+                                        item.imagePaths.isNotEmpty() -> tr(R.string.ui_image_attachment)
+                                        item.kind == "imageGeneration" && status == TaskStatus.COMPLETED ->
+                                            tr(R.string.chat_image_preview_missing)
+                                        status == TaskStatus.RUNNING -> tr(R.string.ui_running)
+                                        else -> taskStatusLabel(status)
+                                    }
+                                }
                             }
                             Text(displayText, style = if (tool) MaterialTheme.typography.bodyMedium else MaterialTheme.typography.bodyLarge,
                                 fontFamily = if (tool) FontFamily.Monospace else FontFamily.Default,
@@ -271,11 +285,12 @@ private val knownTimelineKinds = setOf(
     }
 }
 
-/** Compact, neutral Markdown styling for the conversation stream.
+/** Compact Markdown styling for the conversation stream.
  * The library defaults are tuned for documents and use display-sized headings;
  * chat answers need a smaller hierarchy and tighter blocks. */
 @Composable private fun StyledMarkdown(content: String, complete: Boolean, preparsed: PreparsedMarkdownBlock? = null) {
     val colors = MaterialTheme.colorScheme
+    val syntax = sessionColors()
     val body = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface)
     val compact = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface)
     val context = LocalContext.current
@@ -306,23 +321,20 @@ private val knownTimelineKinds = setOf(
             colors = markdownColor(
                 text = colors.onSurface,
                 codeBackground = colors.surfaceContainerLow,
-                // Inline code stays readable through its monospace face. A filled
-                // pill around every identifier makes dense technical prose noisy,
-                // especially in dark mode; fenced code keeps its own code surface.
-                inlineCodeBackground = Color.Transparent,
+                inlineCodeBackground = syntax.path.copy(alpha = .08f),
                 dividerColor = colors.outlineVariant,
                 tableBackground = colors.surfaceContainerLow,
             ),
             typography = markdownTypography(
-                h1 = MaterialTheme.typography.titleLarge.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
-                h2 = MaterialTheme.typography.titleMedium.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
-                h3 = body.copy(color = colors.onSurface, fontWeight = FontWeight.SemiBold),
+                h1 = MaterialTheme.typography.titleLarge.copy(color = syntax.path, fontWeight = FontWeight.Bold),
+                h2 = MaterialTheme.typography.titleMedium.copy(color = syntax.path, fontWeight = FontWeight.Bold),
+                h3 = body.copy(color = syntax.keyword, fontWeight = FontWeight.SemiBold),
                 h4 = body.copy(fontWeight = FontWeight.SemiBold),
                 h5 = body.copy(fontWeight = FontWeight.Medium),
                 h6 = body.copy(fontWeight = FontWeight.Medium),
                 text = body,
                 code = compact.copy(fontFamily = FontFamily.Monospace, lineHeight = MaterialTheme.typography.bodyMedium.lineHeight),
-                inlineCode = compact.copy(fontFamily = FontFamily.Monospace),
+                inlineCode = compact.copy(fontFamily = FontFamily.Monospace, color = syntax.path),
                 quote = compact.copy(color = colors.onSurfaceVariant),
                 paragraph = body,
                 ordered = body,

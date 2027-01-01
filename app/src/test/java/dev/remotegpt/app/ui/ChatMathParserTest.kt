@@ -3,6 +3,7 @@ package dev.remotegpt.app.ui
 import kotlinx.coroutines.runBlocking
 import org.intellij.markdown.IElementType
 import org.intellij.markdown.flavours.gfm.GFMElementTypes
+import org.intellij.markdown.flavours.gfm.GFMTokenTypes
 import org.intellij.markdown.ast.ASTNode
 import org.junit.Assert.*
 import org.junit.Test
@@ -45,6 +46,19 @@ class ChatMathParserTest {
         val result = ChatMarkdownParser().parse(source)
         assertEquals(4, result.node.nodes(MATH_INLINE).size)
         assertEquals("https://example.com", result.referenceLinkHandler.find("[ref]"))
+    }
+
+    @Test fun tableMathIsCollectedOnlyWhenItsCellIsComposed() = runBlocking {
+        val source = "| Name | Value |\n| --- | --- |\n" +
+            (1..16).joinToString("\n") { "| row $it | \\(x_$it\\) |" }
+        val table = ChatMarkdownParser().parse(source).node.nodes(GFMElementTypes.TABLE).single()
+        assertTrue(renderableMathNodes(table).isEmpty())
+        val cells = table.nodes(GFMTokenTypes.CELL)
+        assertTrue(renderableMathNodes(cells[2]).isEmpty())
+        val first = renderableMathNodes(cells[3]).single()
+        assertEquals("\\(x_1\\)", source.substring(first.startOffset, first.endOffset))
+        val last = renderableMathNodes(cells.last()).single()
+        assertEquals("\\(x_16\\)", source.substring(last.startOffset, last.endOffset))
     }
 
     @Test fun everyStreamingPrefixIsValidAndCompletedBlocksAreReused() = runBlocking {

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import dev.remotegpt.app.R
@@ -20,12 +21,16 @@ import java.util.UUID
 
 /** Actions belong to the finished answer, after its file summary. */
 @Composable internal fun ReplyActions(text: String, completed: Boolean = false) {
+    var selecting by remember(text) { mutableStateOf(false) }
+    if (selecting) ReplyReader(text) { selecting = false }
     val context = LocalContext.current
     val reportMessage = LocalWorkbenchMessage.current
     var preparing by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
         ConversationCopyButton(text, tr(R.string.chat_copy_reply), tooLongMessage = R.string.chat_copy_long_reply)
+        ConversationActionButton(WorkbenchIcons.Fullscreen, tr(R.string.chat_select_reply),
+            onClick = { selecting = true }, modifier = Modifier.testTag("select-reply"))
         ConversationActionButton(WorkbenchIcons.Share, tr(R.string.chat_share_reply), enabled = !preparing, onClick = {
             preparing = true
             scope.launch {

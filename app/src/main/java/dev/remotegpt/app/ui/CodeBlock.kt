@@ -18,6 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.*
 import androidx.compose.ui.text.font.FontFamily
@@ -74,30 +77,36 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
     var full by rememberSaveable { mutableStateOf(false) }
     var overflow by remember { mutableStateOf(false) }
     val document = rememberCodeDocument(source, language, full = false)
-    val initialCode = remember(source) {
+    val initialCode = remember(source, language) {
         val slice = codeSlice(source)
-        HighlightedCode(source.substring(0, slice.end), emptyList())
+        val raw = source.substring(0, slice.end)
+        HighlightedCode(if (language == "output") cleanCommandOutput(raw) else raw, emptyList())
     }
     val content: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth()) {
             val code: @Composable (Modifier) -> Unit = { modifier ->
                 Box(modifier) {
-                    SelectionContainer {
-                        CodeText(document?.code ?: initialCode, wrap, language !in setOf("output", "text", "diff", "patch"),
-                            maxLines = 12, onOverflow = { overflow = it })
+                    ChatSelectionContainer {
+                        val preview = document?.code ?: initialCode
+                        val target = rememberRenderedTarget(LocalCodeNode.current, preview.text)
+                        CodeText(preview, wrap, language !in setOf("output", "text", "diff", "patch"),
+                            maxLines = 12, target = target, onOverflow = { overflow = it })
                     }
                 }
             }
             if (inlineControls) Row(Modifier.fillMaxWidth().padding(end = 4.dp), verticalAlignment = Alignment.Top) {
                 // 6dp + the text's 8dp inset centers the first 20sp line on the 48dp button.
+                if (language == "sh") Text("$", Modifier.padding(start = 12.dp, top = 14.dp),
+                    style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp,
+                        fontWeight = FontWeight.Bold), color = sessionColors().added)
                 code(Modifier.weight(1f).padding(top = 6.dp, bottom = 6.dp))
                 Column {
-                    ConversationCopyButton(source, copyLabel)
+                    ConversationCopyButton(source, copyLabel, commandOutput = language == "output")
                     if (document?.shortened == true || overflow) ConversationActionButton(
                         WorkbenchIcons.Fullscreen, tr(R.string.ui_view_full_content), { full = true })
                 }
             } else {
-                CodeToolbar(title, source, copyLabel, wrap, initiallyWrapped, { wrap = !wrap },
+                CodeToolbar(title, source, copyLabel, wrap, initiallyWrapped, { wrap = !wrap }, language == "output",
                     onExpand = if (document?.shortened == true || overflow) ({ full = true }) else null)
                 code(Modifier.fillMaxWidth())
             }
@@ -110,13 +119,13 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
 }
 
 @Composable private fun CodeToolbar(title: String, source: String, copyLabel: String, wrap: Boolean, defaultWrap: Boolean,
-    onWrap: () -> Unit, onExpand: (() -> Unit)?) {
+    onWrap: () -> Unit, commandOutput: Boolean, onExpand: (() -> Unit)?) {
     Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1, overflow = TextOverflow.Ellipsis)
         WrapControl(wrap, defaultWrap, onWrap)
         if (onExpand != null) ConversationActionButton(WorkbenchIcons.Fullscreen, tr(R.string.ui_view_full_content), onExpand)
-        ConversationCopyButton(source, copyLabel)
+        ConversationCopyButton(source, copyLabel, commandOutput = commandOutput)
     }
 }
 
@@ -162,40 +171,64 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
 
 @Composable private fun codeColors(): Map<CodeTone, Color> {
     val colors = MaterialTheme.colorScheme
-    val semantic = LocalWorkbenchSemanticColors.current
-    return remember(colors, semantic) { mapOf(
-        CodeTone.KEYWORD to colors.primary, CodeTone.COMMAND to colors.primary,
-        CodeTone.STRING to semantic.success, CodeTone.ADD to semantic.success,
-        CodeTone.NUMBER to semantic.warning, CodeTone.VARIABLE to semantic.warning,
-        CodeTone.OPTION to colors.primary, CodeTone.COMMENT to colors.onSurfaceVariant,
-        CodeTone.OPERATOR to colors.onSurface, CodeTone.REMOVE to colors.error,
-        CodeTone.META to colors.primary,
+    val syntax = sessionColors()
+    return remember(colors, syntax) { mapOf(
+        CodeTone.KEYWORD to syntax.keyword, CodeTone.COMMAND to syntax.path,
+        CodeTone.STRING to syntax.added, CodeTone.ADD to syntax.added,
+        CodeTone.NUMBER to syntax.literal, CodeTone.VARIABLE to syntax.path,
+        CodeTone.OPTION to syntax.keyword, CodeTone.COMMENT to colors.onSurfaceVariant,
+        CodeTone.OPERATOR to colors.onSurface, CodeTone.REMOVE to syntax.removed,
+        CodeTone.META to syntax.path,
     ) }
 }
 
 @Composable private fun CodeText(code: HighlightedCode, wrap: Boolean, indentWrappedLines: Boolean, slice: CodeSlice? = null,
-    maxLines: Int = Int.MAX_VALUE, horizontalScrollState: ScrollState? = null, onOverflow: (Boolean) -> Unit = {}) {
+    maxLines: Int = Int.MAX_VALUE, horizontalScrollState: ScrollState? = null,
+    target: RenderedTarget? = null, onOverflow: (Boolean) -> Unit = {}) {
     val colors = codeColors()
-    val annotated = remember(code, colors, slice, wrap, indentWrappedLines) {
+    val annotated = remember(code, colors, slice) {
         val start = slice?.start ?: 0
         val end = slice?.end ?: code.text.length
+        val visible = code.text.substring(start, end)
+        // A full patch can exceed the lexer budget. Only style mounted pages.
+        val pageDiff = code.diff && slice != null
+        val offset = if (pageDiff) 0 else start
+        val tokens = if (pageDiff) highlightCode(visible, "diff").tokens else code.tokens
         buildAnnotatedString {
-            val visible = code.text.substring(start, end)
             append(visible)
-            code.tokens.forEach { token ->
-                val from = maxOf(start, token.start)
-                val to = minOf(end, token.end)
-                if (from < to) addStyle(SpanStyle(color = colors.getValue(token.tone)), from - start, to - start)
+            tokens.forEach { token ->
+                val from = maxOf(0, token.start - offset)
+                val to = minOf(visible.length, token.end - offset)
+                if (from < to) addStyle(SpanStyle(color = colors.getValue(token.tone)), from, to)
             }
+        }
+    }
+    // Draw each patch line behind its actual layout. Wrapped lines share a gutter,
+    // and horizontal scrolling doesn't move the tint or affect text selection.
+    var layout by remember(annotated) { mutableStateOf<TextLayoutResult?>(null) }
+    val patch = if (!code.diff) Modifier else Modifier.drawBehind {
+        val text = layout ?: return@drawBehind
+        if (text.lineCount == 0) return@drawBehind
+        val visibleEnd = text.getLineEnd(text.lineCount - 1)
+        for (span in annotated.spanStyles) {
+            if (span.start >= visibleEnd) break
+            val header = span.item.color == colors[CodeTone.META]
+            val top = text.getLineTop(text.getLineForOffset(span.start))
+            val bottom = text.getLineBottom(text.getLineForOffset(minOf(visibleEnd, span.end) - 1))
+            drawRect(span.item.color.copy(alpha = if (header) .07f else .12f),
+                Offset(0f, top), Size(size.width, bottom - top))
+            if (!header) drawRect(span.item.color.copy(alpha = .85f),
+                Offset(0f, top), Size(2.dp.toPx(), bottom - top))
         }
     }
     // Keep a delayed highlight/layout update inside this code block. This is
     // especially important for approval cards, where the command is followed
     // by explanatory text in the same parent column.
     val scroll = horizontalScrollState ?: rememberScrollState()
-    Box(Modifier.fillMaxWidth().clipToBounds().padding(horizontal = 12.dp, vertical = if (slice == null) 8.dp else 0.dp)) {
+    Box(Modifier.fillMaxWidth().clipToBounds().padding(vertical = if (slice == null) 8.dp else 0.dp)
+        .then(patch).padding(horizontal = 12.dp)) {
         Text(annotated,
-            modifier = if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll),
+            modifier = (if (wrap) Modifier.fillMaxWidth() else Modifier.horizontalScroll(scroll)).selectableRun(target),
             style = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 20.sp,
                 fontWeight = FontWeight.Normal, letterSpacing = 0.sp, textDirection = TextDirection.Ltr,
                 textIndent = if (wrap && indentWrappedLines) TextIndent(restLine = 1.2.em) else TextIndent.None),
@@ -203,7 +236,19 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
             // Compose treats softWrap=false + Ellipsis as a single line, even
             // when the source contains newlines. Scrolling code must use Clip.
             overflow = if (wrap) TextOverflow.Ellipsis else TextOverflow.Clip,
-            onTextLayout = { onOverflow(it.didOverflowHeight) })
+            onTextLayout = {
+                if (code.diff) layout = it
+                if (target != null) {
+                    target.layout = it
+                    val last = it.lineCount - 1
+                    target.run.visibleEnd = when {
+                        last < 0 -> 0
+                        it.didOverflowHeight || it.isLineEllipsized(last) -> it.getLineEnd(last, visibleEnd = true)
+                        else -> annotated.length
+                    }
+                }
+                onOverflow(it.didOverflowHeight)
+            })
     }
 }
 
@@ -225,7 +270,7 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
                         navigationIcon = {
                             IconButton(onClick = onClose) { Icon(WorkbenchIcons.ArrowBack, tr(R.string.ui_back_to_session)) }
                         },
-                        actions = { WrapControl(wrap, defaultWrap, onWrap); ConversationCopyButton(source, copyLabel) },
+                        actions = { WrapControl(wrap, defaultWrap, onWrap); ConversationCopyButton(source, copyLabel, commandOutput = language == "output") },
                     )
                 },
             ) { padding ->
@@ -262,7 +307,7 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     TaskStatusLabel(itemTaskStatus(item))
                     // Exit code 0 restates "completed"; only a non-zero code adds information.
-                    details.exitCode?.takeIf { it != 0 }?.let { Text(tr(R.string.ui_exit_code, it), style = MaterialTheme.typography.bodySmall) }
+                    details.exitCode?.takeIf { it != 0 }?.let { Text(tr(R.string.ui_exit_code, it), style = MaterialTheme.typography.bodySmall, color = sessionColors().removed) }
                     details.durationMs?.let { ms ->
                         val duration = durationText(ms)
                         Text(tr(duration.id, *duration.args.toTypedArray()),
@@ -273,7 +318,7 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
                 details.workingDirectory?.takeIf { it.isNotBlank() }?.let {
                     SelectionContainer {
                         Text(it, style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+                            color = sessionColors().path, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
                     }
                 }
             }
@@ -286,7 +331,7 @@ private data class CodeDocument(val code: HighlightedCode, val pages: List<CodeS
             if (details.outputTruncated) Text(tr(R.string.ui_cached_output_tail), Modifier.padding(12.dp),
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (item.text.isNotEmpty()) CodeBlock(item.text, "output", tr(R.string.ui_command_output), tr(R.string.ui_copy_output), framed = false)
-            else Text(tr(if (item.complete) R.string.ui_no_command_output else R.string.ui_waiting_command_output),
+            else Text(tr(if (item.isRunningCommand()) R.string.ui_waiting_command_output else R.string.ui_no_command_output),
                 Modifier.padding(12.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }

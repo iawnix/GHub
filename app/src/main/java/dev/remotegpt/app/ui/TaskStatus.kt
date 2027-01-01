@@ -32,7 +32,8 @@ internal fun itemTaskStatus(item: TimelineItem): TaskStatus = when {
     item.complete && item.executionStatus == "inProgress" -> TaskStatus.UNKNOWN
     item.executionStatus != null -> taskStatus(item.executionStatus) ?: TaskStatus.UNKNOWN
     !item.complete -> TaskStatus.RUNNING
-    item.kind in setOf("agentMessage", "reasoning", "plan", "imageView", "contextCompaction") -> TaskStatus.COMPLETED
+    item.kind in dev.remotegpt.client.structuredToolKinds -> TaskStatus.COMPLETED
+    item.kind in setOf("agentMessage", "reasoning", "plan", "imageView", "imageGeneration", "contextCompaction") -> TaskStatus.COMPLETED
     else -> TaskStatus.UNKNOWN
 }
 
@@ -68,9 +69,11 @@ internal fun taskStatusLabel(status: TaskStatus): String = tr(when (status) {
 }
 
 @Composable internal fun taskStatusColor(status: TaskStatus): Color = when (status) {
-    TaskStatus.FAILED -> MaterialTheme.colorScheme.error
-    TaskStatus.APPROVAL, TaskStatus.QUESTION -> accentColor(WorkbenchAccent.AMBER)
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
+    TaskStatus.FAILED -> sessionColors().removed
+    TaskStatus.APPROVAL, TaskStatus.QUESTION, TaskStatus.INTERRUPTED -> sessionColors().literal
+    TaskStatus.RUNNING -> sessionColors().path
+    TaskStatus.COMPLETED -> sessionColors().added
+    TaskStatus.UNKNOWN -> MaterialTheme.colorScheme.onSurfaceVariant
 }
 
 /** A fixed footprint avoids row movement when the outcome changes. */

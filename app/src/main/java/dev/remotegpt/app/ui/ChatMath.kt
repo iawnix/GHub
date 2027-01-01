@@ -34,8 +34,10 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.intellij.markdown.ast.ASTNode
+import org.intellij.markdown.flavours.gfm.GFMElementTypes
 import ru.noties.jlatexmath.JLatexMathDrawable
 
+internal const val FALLBACK_MATH_TAG = "chat-math-source"
 private val LocalMathDrawables = staticCompositionLocalOf<Map<String, JLatexMathDrawable?>> { emptyMap() }
 
 /** JLaTeXMath has shared font/parser state. Serialize work off the UI thread and
@@ -74,20 +76,23 @@ internal object ChatMathRenderer {
     }
 }
 
-@Composable internal fun MathMarkdownContent(block: ChatMarkdownBlock, content: @Composable () -> Unit) {
-    val mathNodes = remember(block) {
-        buildList {
-            fun visit(node: ASTNode) {
-                if (node.type == MATH_INLINE || node.type == MATH_DISPLAY || node.type == MATH_SOURCE) add(node)
-                node.children.forEach(::visit)
-            }
-            visit(block.node)
-        }
+// Tables compose their visible cells separately. Leave collapsed rows unrendered
+// and keep each cell's inline placeholders limited to its own formulas.
+internal fun renderableMathNodes(root: ASTNode): List<ASTNode> = buildList {
+    fun visit(node: ASTNode) {
+        if (node.type == GFMElementTypes.TABLE) return
+        if (node.type == MATH_INLINE || node.type == MATH_DISPLAY || node.type == MATH_SOURCE) add(node)
+        node.children.forEach(::visit)
     }
+    visit(root)
+}
+
+@Composable internal fun MathMarkdownContent(text: String, root: ASTNode, content: @Composable () -> Unit) {
+    val mathNodes = remember(root) { renderableMathNodes(root) }
     if (mathNodes.isEmpty()) { content(); return }
-    val formulas = remember(block) {
+    val formulas = remember(text, root) {
         mathNodes.filter { it.type != MATH_SOURCE }
-            .map { block.source.substring(it.startOffset, it.endOffset) }.toSet()
+            .map { text.substring(it.startOffset, it.endOffset) }.toSet()
     }
     val density = LocalDensity.current
     val fontSize = MaterialTheme.typography.bodyLarge.fontSize
@@ -111,7 +116,15 @@ internal object ChatMathRenderer {
             markdownAnnotator { source, node ->
                 if (node.type == MATH_INLINE || node.type == MATH_DISPLAY || node.type == MATH_SOURCE) {
                     val raw = source.substring(node.startOffset, node.endOffset)
-                    if (drawables[raw] != null) appendInlineContent(raw, raw) else append(raw)
+                    when {
+                        node.type == MATH_SOURCE -> append(raw)
+                        drawables[raw] != null -> appendInlineContent(raw, raw)
+                        else -> {
+                            val start = length
+                            append(raw)
+                            addStringAnnotation(FALLBACK_MATH_TAG, "", start, length)
+                        }
+                    }
                     true
                 } else false
             }
@@ -152,7 +165,8 @@ internal object ChatMathRenderer {
     }
 }
 
-@Composable internal fun DisplayMath(raw: String) {
+@Composable internal fun DisplayMath(raw: String, node: ASTNode? = null) {
+    val target = rememberRenderedTarget(node, raw, atomic = true)
     val drawable = LocalMathDrawables.current[raw]
     val scroll = rememberScrollState()
     Column(Modifier.fillMaxWidth()) {
@@ -160,13 +174,13 @@ internal object ChatMathRenderer {
             // Reserve an action slot outside the scroll area; never cover the formula.
             Box(Modifier.weight(1f).heightIn(min = 48.dp).horizontalScroll(scroll).padding(vertical = 4.dp),
                 contentAlignment = Alignment.CenterStart) {
-                if (drawable == null) Text(raw, style = MaterialTheme.typography.bodyLarge)
+                if (drawable == null) Text(raw, modifier = Modifier.selectableRun(target), style = MaterialTheme.typography.bodyLarge)
                 else {
                     val density = LocalDensity.current
                     MathCanvas(raw, drawable, Modifier.size(
                         with(density) { drawable.intrinsicWidth.toDp() },
                         with(density) { drawable.intrinsicHeight.toDp() },
-                    ))
+                    ).selectableRun(target))
                 }
             }
             ConversationCopyButton(mathSource(raw), tr(R.string.ui_copy_formula))

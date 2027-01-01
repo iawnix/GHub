@@ -67,10 +67,12 @@ internal const val MAX_CLIPBOARD_CHARS = 100_000
     label: String,
     @StringRes tooLongMessage: Int = R.string.ui_copy_too_long,
     beforeCopy: () -> Boolean = { true },
+    range: androidx.compose.ui.text.TextRange? = null,
+    commandOutput: Boolean = false,
 ) {
     val context = LocalContext.current
     val reportMessage = LocalWorkbenchMessage.current
-    var copied by remember(text) { mutableStateOf(false) }
+    var copied by remember(text, range) { mutableStateOf(false) }
     var request by remember(text) { mutableIntStateOf(0) }
     LaunchedEffect(text, request) {
         if (copied) { delay(1800); copied = false }
@@ -81,12 +83,14 @@ internal const val MAX_CLIPBOARD_CHARS = 100_000
         feedback = if (copied) tr(R.string.ui_copied) else null,
         onClick = {
             if (beforeCopy()) {
-                if (text.length > MAX_CLIPBOARD_CHARS) {
+                if ((range?.length ?: text.length) > MAX_CLIPBOARD_CHARS) {
                     reportMessage(tr(tooLongMessage))
                 } else {
                     runCatching {
+                        val selected = range?.let { text.substring(it.min, it.max) } ?: text
+                        val plain = if (commandOutput) cleanCommandOutput(selected) else selected
                         (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                            .setPrimaryClip(ClipData.newPlainText(label, text))
+                            .setPrimaryClip(ClipData.newPlainText(label, plain))
                     }.onSuccess {
                         copied = true
                         request++

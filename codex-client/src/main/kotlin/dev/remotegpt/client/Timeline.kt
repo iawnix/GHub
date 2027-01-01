@@ -2,6 +2,12 @@ package dev.remotegpt.client
 
 import kotlinx.serialization.json.*
 
+/** Structured events without a dedicated renderer. Keep their details available on demand. */
+val structuredToolKinds = setOf(
+    "mcpToolCall", "webSearch", "collabAgentToolCall", "subAgentActivity", "functionCallOutput",
+    "hookPrompt", "sleep", "enteredReviewMode", "exitedReviewMode",
+)
+
 object Timeline {
     /** These events need a body baseline before they can be applied or persisted. */
     fun needsBaseline(method: String): Boolean = method in setOf(
@@ -28,6 +34,8 @@ object Timeline {
             "commandExecution" -> raw.string("aggregatedOutput").orEmpty()
             "fileChange" -> raw.array("changes").joinToString("\n\n") { c -> c.jsonObject.string("path").orEmpty() + "\n" + c.jsonObject.string("diff").orEmpty() }
             "imageView", "dynamicToolCall", "contextCompaction" -> ""
+            "imageGeneration" -> raw["failure"]?.takeUnless { it == JsonNull }?.toString() ?: raw.string("revisedPrompt").orEmpty()
+            in structuredToolKinds -> JsonObject(raw.filterKeys { it != "id" && it != "type" }).toString()
             "plan" -> raw.string("text").orEmpty()
             "reasoning" -> raw.array("summary").joinToString("\n") { (it as? JsonPrimitive)?.contentOrNull.orEmpty() }
             else -> "Unsupported item: $type"
@@ -36,12 +44,16 @@ object Timeline {
             raw.array("content").mapNotNull { (it as? JsonObject)?.takeIf { v -> v.string("type") == "localImage" }?.string("path") }
                 .forEach(::add)
             raw.string("path")?.takeIf { type == "imageView" }?.let(::add)
+            raw.string("savedPath")?.takeIf { type == "imageGeneration" && it.isNotBlank() }?.let(::add)
         }
         val files = if (type == "fileChange") raw.array("changes").mapNotNull { change ->
             val entry = change as? JsonObject ?: return@mapNotNull null
-            entry.string("path")?.let { FileEdit(it, entry.string("diff").orEmpty()) }
+            entry.string("path")?.let { FileEdit(it, entry.string("diff").orEmpty(),
+                kind = entry.obj("kind").string("type") ?: entry.string("kind")) }
         } else emptyList()
         val failed = raw.string("status") in setOf("failed", "declined") ||
+            (type == "mcpToolCall" && raw["error"]?.let { it != JsonNull } == true) ||
+            (type == "imageGeneration" && raw["failure"]?.let { it != JsonNull } == true) ||
             (type == "dynamicToolCall" && (raw["success"] as? JsonPrimitive)?.booleanOrNull == false) ||
             (raw["exitCode"] as? JsonPrimitive)?.intOrNull?.let { it != 0 } == true
         return TimelineItem(raw.string("id") ?: error("Item without ID"), turn, type, text, complete, images, files, failed,

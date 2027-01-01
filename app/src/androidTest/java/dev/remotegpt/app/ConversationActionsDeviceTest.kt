@@ -11,13 +11,16 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import dev.remotegpt.app.ui.*
 import dev.remotegpt.client.TimelineItem
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
+import org.junit.runner.RunWith
 
+@RunWith(AndroidJUnit4::class)
 class ConversationActionsDeviceTest {
     @get:Rule val compose = createComposeRule()
     private val context get() = InstrumentationRegistry.getInstrumentation().targetContext
@@ -28,6 +31,38 @@ class ConversationActionsDeviceTest {
     private fun copied(id: Int, expected: Boolean) {
         val state = copyButton(id).fetchSemanticsNode().config.getOrElseNullable(SemanticsProperties.StateDescription) { null }
         assertEquals(if (expected) label(R.string.ui_copied) else null, state)
+    }
+
+    @Test fun wholeReplyOpensAsOneSelectableDocument() {
+        val reply = "A\n\n    indented\n".repeat(120)
+        compose.setContent { WorkbenchTheme { ReplyActions(reply) } }
+        compose.onNodeWithTag("select-reply").performClick()
+        val reader = compose.onNodeWithTag("reply-reader")
+        reader.assertIsDisplayed()
+        reader.performTextInputSelection(androidx.compose.ui.text.TextRange(1, 802))
+        compose.onNodeWithContentDescription(label(R.string.chat_copy_selection)).performClick()
+        compose.runOnIdle { assertEquals(reply.substring(1, 802), clipboard()) }
+    }
+
+    @Test fun holdingSelectionAtTheBottomReachesTextBelowTheViewport() {
+        val reply = (1..160).joinToString("\n\n") { "Paragraph $it" }
+        compose.setContent { WorkbenchTheme { ReplyReader(reply) {} } }
+        val reader = compose.onNodeWithTag("reply-reader")
+        reader.performTouchInput {
+            down(androidx.compose.ui.geometry.Offset(30f, 18f))
+            advanceEventTime(800)
+            moveTo(androidx.compose.ui.geometry.Offset(40f, 20f))
+            moveTo(androidx.compose.ui.geometry.Offset(center.x, height - 2f), 120)
+        }
+        compose.mainClock.autoAdvance = false
+        compose.mainClock.advanceTimeBy(350)
+        fun end() = reader.fetchSemanticsNode().config[SemanticsProperties.TextSelectionRange].max
+        val first = end()
+        compose.mainClock.advanceTimeBy(900)
+        val second = end()
+        reader.performTouchInput { up() }
+        compose.mainClock.autoAdvance = true
+        assertTrue("Selection should advance offscreen: $first -> $second", first > 0 && second > first)
     }
 
     @Test fun copyTargetsHaveStableBoundsAndFeedbackTracksLatestContent() {
@@ -53,7 +88,11 @@ class ConversationActionsDeviceTest {
             copied(id, true)
             assertEquals(before, button.fetchSemanticsNode().boundsInRoot)
         }
-        compose.runOnIdle { output = "line 1\n\tline 2 中文\n" }
+        compose.runOnIdle {
+            output = "line 1\n\tline 2 中文\n"
+            // The virtual clock is paused. Notify Compose before advancing the next two frames.
+            androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+        }
         compose.mainClock.advanceTimeBy(32)
         copied(R.string.ui_copy_output, false)
         copyButton(R.string.ui_copy_output).performClick()

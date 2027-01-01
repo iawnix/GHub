@@ -82,9 +82,14 @@ fun threadSummary(raw: JsonObject, archived: Boolean = false): ThreadSummary = T
 )
 
 @Serializable
-data class FileEdit(val path: String, val diff: String) {
-    // Only count unified-diff hunk lines; headers and arbitrary output are not edits.
+data class FileEdit(val path: String, val diff: String, val kind: String? = null, val truncated: Boolean = false) {
+    // Codex sends complete file contents for add/delete and a unified diff for update.
     val lineCounts: Pair<Int, Int>? get() {
+        if (truncated) return null
+        if (kind == "add" || kind == "delete") {
+            val lines = diff.count { it == '\n' } + if (diff.isEmpty() || diff.endsWith('\n')) 0 else 1
+            return if (kind == "add") lines to 0 else 0 to lines
+        }
         var hunk = false
         var recognized = false
         var added = 0
@@ -136,6 +141,7 @@ data class TimelineItem(
     val commandExecution: CommandExecutionDetails? = null,
     val questions: List<AsyncUserQuestion> = emptyList(),
     val dynamicToolCall: DynamicToolCallDetails? = null,
+    val fileEditsTruncated: Boolean = false,
 ) {
     // Identity within a conversation. Length-prefixing avoids delimiter collisions.
     // Computed, so existing serialized caches remain compatible.
