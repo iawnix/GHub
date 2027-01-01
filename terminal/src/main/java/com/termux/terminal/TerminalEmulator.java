@@ -1224,54 +1224,59 @@ public final class TerminalEmulator {
                     // the meaning of e.g. "ku", "kd", "kr", "kl"
 
                     for (String part : dcs.substring(2).split(";")) {
-                        if (part.length() % 2 == 0) {
-                            StringBuilder transBuffer = new StringBuilder();
-                            char c;
-                            for (int i = 0; i < part.length(); i += 2) {
-                                try {
-                                    c = (char) Long.decode("0x" + part.charAt(i) + "" + part.charAt(i + 1)).longValue();
-                                } catch (NumberFormatException e) {
-                                    Logger.logStackTraceWithMessage(mClient, LOG_TAG, "Invalid device termcap/terminfo encoded name \"" + part + "\"", e);
-                                    continue;
-                                }
-                                transBuffer.append(c);
+                        if (part.isEmpty() || part.length() > 128 || part.length() % 2 != 0) {
+                            Logger.logError(mClient, LOG_TAG, "Invalid device termcap/terminfo name length");
+                            continue;
+                        }
+                        boolean validHex = true;
+                        StringBuilder transBuffer = new StringBuilder();
+                        for (int i = 0; i < part.length(); i += 2) {
+                            int hi = Character.digit(part.charAt(i), 16);
+                            int lo = Character.digit(part.charAt(i + 1), 16);
+                            if (hi < 0 || lo < 0) {
+                                validHex = false;
+                                break;
                             }
+                            transBuffer.append((char) ((hi << 4) | lo));
+                        }
+                        if (!validHex) {
+                            // Never echo unvalidated non-hex bytes back into PTY stdin.
+                            Logger.logError(mClient, LOG_TAG, "Ignoring non-hex termcap/terminfo query");
+                            continue;
+                        }
 
-                            String trans = transBuffer.toString();
-                            String responseValue;
+                        String trans = transBuffer.toString();
+                        String responseValue;
+                        switch (trans) {
+                            case "Co":
+                            case "colors":
+                                responseValue = "256"; // Number of colors.
+                                break;
+                            case "TN":
+                            case "name":
+                                responseValue = "xterm";
+                                break;
+                            default:
+                                responseValue = KeyHandler.getCodeFromTermcap(trans, isDecsetInternalBitSet(DECSET_BIT_APPLICATION_CURSOR_KEYS),
+                                    isDecsetInternalBitSet(DECSET_BIT_APPLICATION_KEYPAD));
+                                break;
+                        }
+                        if (responseValue == null) {
                             switch (trans) {
-                                case "Co":
-                                case "colors":
-                                    responseValue = "256"; // Number of colors.
-                                    break;
-                                case "TN":
-                                case "name":
-                                    responseValue = "xterm";
+                                case "%1": // Help key - ignore
+                                case "&8": // Undo key - ignore.
                                     break;
                                 default:
-                                    responseValue = KeyHandler.getCodeFromTermcap(trans, isDecsetInternalBitSet(DECSET_BIT_APPLICATION_CURSOR_KEYS),
-                                        isDecsetInternalBitSet(DECSET_BIT_APPLICATION_KEYPAD));
-                                    break;
+                                    Logger.logWarn(mClient, LOG_TAG, "Unhandled termcap/terminfo name: '" + trans + "'");
                             }
-                            if (responseValue == null) {
-                                switch (trans) {
-                                    case "%1": // Help key - ignore
-                                    case "&8": // Undo key - ignore.
-                                        break;
-                                    default:
-                                        Logger.logWarn(mClient, LOG_TAG, "Unhandled termcap/terminfo name: '" + trans + "'");
-                                }
-                                // Respond with invalid request:
-                                mSession.write("\033P0+r" + part + "\033\\");
-                            } else {
-                                StringBuilder hexEncoded = new StringBuilder();
-                                for (int j = 0; j < responseValue.length(); j++) {
-                                    hexEncoded.append(String.format("%02X", (int) responseValue.charAt(j)));
-                                }
-                                mSession.write("\033P1+r" + part + "=" + hexEncoded + "\033\\");
-                            }
+                            // Respond with invalid request using validated hex characters only:
+                            mSession.write("\033P0+r" + part + "\033\\");
                         } else {
-                            Logger.logError(mClient, LOG_TAG, "Invalid device termcap/terminfo name of odd length: " + part);
+                            StringBuilder hexEncoded = new StringBuilder();
+                            for (int j = 0; j < responseValue.length(); j++) {
+                                hexEncoded.append(String.format("%02X", (int) responseValue.charAt(j)));
+                            }
+                            mSession.write("\033P1+r" + part + "=" + hexEncoded + "\033\\");
                         }
                     }
                 }

@@ -32,7 +32,10 @@ object Timeline {
             "agentMessage" -> raw.string("text").orEmpty()
             "userMessage" -> raw.array("content").mapNotNull { (it as? JsonObject)?.string("text") }.joinToString("\n")
             "commandExecution" -> raw.string("aggregatedOutput").orEmpty()
-            "fileChange" -> raw.array("changes").joinToString("\n\n") { c -> c.jsonObject.string("path").orEmpty() + "\n" + c.jsonObject.string("diff").orEmpty() }
+            "fileChange" -> raw.array("changes").mapNotNull { c ->
+                val entry = c as? JsonObject ?: return@mapNotNull null
+                entry.string("path").orEmpty() + "\n" + entry.string("diff").orEmpty()
+            }.joinToString("\n\n")
             "imageView", "dynamicToolCall", "contextCompaction" -> ""
             "imageGeneration" -> raw["failure"]?.takeUnless { it == JsonNull }?.toString() ?: raw.string("revisedPrompt").orEmpty()
             in structuredToolKinds -> JsonObject(raw.filterKeys { it != "id" && it != "type" }).toString()
@@ -78,11 +81,16 @@ object Timeline {
             } else emptyList())
     }
 
+    private fun parseItemOrNull(raw: JsonObject, turn: String, complete: Boolean): TimelineItem? =
+        if (raw.string("id").isNullOrBlank()) null else parseItem(raw, turn, complete)
+
     fun history(threadId: String, page: JsonObject): Conversation {
-        val turns = page.array("data").map { it.jsonObject }.reversed()
+        val turns = page.array("data").mapNotNull { it as? JsonObject }.reversed()
         val active = turns.lastOrNull { it.string("status") == "inProgress" }
         return normalized(Conversation(threadId, turns.flatMap { turn ->
-            turn.array("items").map { parseItem(it.jsonObject, turn.string("id").orEmpty(), turn.string("status") != "inProgress") }
+            turn.array("items").mapNotNull { raw ->
+                (raw as? JsonObject)?.let { parseItemOrNull(it, turn.string("id").orEmpty(), turn.string("status") != "inProgress") }
+            }
         }, active?.string("id"), page.string("nextCursor"), if (active != null) "active" else "idle"))
     }
 
@@ -94,7 +102,11 @@ object Timeline {
                 val turn = params.obj("turn")
                 val id = turn.string("id")
                 var items = state.items.map { if (it.turnId == id) it.copy(complete = true) else it }
-                turn.array("items").forEach { raw -> items = upsert(items, parseItem(raw.jsonObject, id.orEmpty(), true)) }
+                turn.array("items").forEach { raw ->
+                    (raw as? JsonObject)?.let { obj ->
+                        parseItemOrNull(obj, id.orEmpty(), true)?.let { items = upsert(items, it) }
+                    }
+                }
                 val completedKeys = items.filter { it.complete }.mapTo(hashSetOf()) { it.identityKey }
                 val indices = if (state.streamingSummaryIndices.isEmpty()) state.streamingSummaryIndices
                 else state.streamingSummaryIndices.filterKeys { it !in completedKeys }
@@ -106,7 +118,8 @@ object Timeline {
             "thread/status/changed" -> state.copy(status = params.obj("status").string("type") ?: state.status,
                 stateRevision = state.stateRevision + 1)
             "item/started", "item/completed" -> {
-                val parsed = parseItem(params.obj("item"), params.string("turnId").orEmpty(), method == "item/completed")
+                val parsed = parseItemOrNull(params.obj("item"), params.string("turnId").orEmpty(), method == "item/completed")
+                    ?: return state
                 val indices = if (method == "item/completed" && parsed.identityKey in state.streamingSummaryIndices) {
                     state.streamingSummaryIndices - parsed.identityKey
                 } else state.streamingSummaryIndices

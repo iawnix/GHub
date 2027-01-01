@@ -54,20 +54,22 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
         val deferred = CompletableDeferred<JsonObject>()
         val started = System.nanoTime()
         var outcome = "failed"
+        var sent = false
         pending[id.toString()] = deferred
         try {
-            if (closed.get()) throw ClientStateException(ClientErrorCode.CONNECTION_CLOSED, "Connection is closed")
+            if (closed.get() || !transport.isOpen) throw ClientStateException(ClientErrorCode.CONNECTION_CLOSED, "Connection is closed")
             send(buildJsonObject { put("id", id); put("method", method); put("params", params) }.toString())
+            sent = true
             return withTimeout(timeoutMs) { deferred.await() }.also { outcome = "ok" }
         } catch (e: RpcException) {
             throw RpcException(e.code, e.message.orEmpty(), method)
         } catch (e: TimeoutCancellationException) {
-            if (mutation) throw UncertainDelivery(method, e)
+            if (mutation && sent) throw UncertainDelivery(method, e)
             throw e
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (mutation) throw UncertainDelivery(method, e)
+            if (mutation && sent) throw UncertainDelivery(method, e)
             throw e
         } finally {
             pending.remove(id.toString())
@@ -163,7 +165,7 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
         if (closed.get()) return
         onTraffic?.let { observer -> runCatching { observer("rx", utf8Size(text)) } }
         try {
-            val msg = wireJson.parseToJsonElement(text).jsonObject
+            val msg = wireJson.parseToJsonElement(text) as? JsonObject ?: return
             val method = msg.string("method")
             val id = msg["id"]
             if (method != null) {
@@ -182,7 +184,8 @@ class RpcClient(private val transport: MessageTransport, private val timeoutMs: 
                     eventBuffer.offer(RpcEvent.Notification(method, params), text.length)
                 }
             } else if (id != null) {
-                pending.remove(id.jsonPrimitive.content)?.let { waiter ->
+                val idKey = (id as? JsonPrimitive)?.contentOrNull ?: return
+                pending.remove(idKey)?.let { waiter ->
                     if (msg["error"] is JsonObject) {
                         val error = msg.obj("error")
                         waiter.completeExceptionally(RpcException(error["code"]?.jsonPrimitive?.intOrNull ?: -1, error.string("message") ?: "Request failed"))

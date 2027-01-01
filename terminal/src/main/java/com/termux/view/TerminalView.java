@@ -207,24 +207,33 @@ public final class TerminalView extends View {
                     mScroller.fling(0, mTopRow, 0, -(int) (velocityY * SCALE), 0, 0, -mEmulator.getScreen().getActiveTranscriptRows(), 0);
                 }
 
-                post(new Runnable() {
+                cancelActiveFling();
+                final MotionEvent flingEvent = MotionEvent.obtain(e2);
+                mActiveFlingEvent = flingEvent;
+                mActiveFlingRunnable = new Runnable() {
                     private int mLastY = 0;
 
                     @Override
                     public void run() {
-                        if (mouseTrackingAtStartOfFling != mEmulator.isMouseTrackingActive()) {
-                            mScroller.abortAnimation();
+                        if (mActiveFlingRunnable != this) return;
+                        if (mEmulator == null || mouseTrackingAtStartOfFling != mEmulator.isMouseTrackingActive()) {
+                            cancelActiveFling();
                             return;
                         }
-                        if (mScroller.isFinished()) return;
+                        if (mScroller.isFinished()) {
+                            cancelActiveFling();
+                            return;
+                        }
                         boolean more = mScroller.computeScrollOffset();
                         int newY = mScroller.getCurrY();
                         int diff = mouseTrackingAtStartOfFling ? (newY - mLastY) : (newY - mTopRow);
-                        doScroll(e2, diff);
+                        doScroll(flingEvent, diff);
                         mLastY = newY;
                         if (more) post(this);
+                        else cancelActiveFling();
                     }
-                });
+                };
+                post(mActiveFlingRunnable);
 
                 return true;
             }
@@ -1462,14 +1471,36 @@ public final class TerminalView extends View {
         }
     }
 
+    private Runnable mActiveFlingRunnable;
+    private MotionEvent mActiveFlingEvent;
+
+    private void cancelActiveFling() {
+        if (mActiveFlingRunnable != null) {
+            removeCallbacks(mActiveFlingRunnable);
+            mActiveFlingRunnable = null;
+        }
+        if (mActiveFlingEvent != null) {
+            mActiveFlingEvent.recycle();
+            mActiveFlingEvent = null;
+        }
+        if (mScroller != null && !mScroller.isFinished()) {
+            mScroller.abortAnimation();
+        }
+    }
+
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
 
+        cancelActiveFling();
+        stopTerminalCursorBlinker();
+        removeCallbacks(mShowFloatingToolbar);
+
         if (mTextSelectionCursorController != null) {
-            // Might solve the following exception
-            // android.view.WindowLeaked: Activity com.termux.app.TermuxActivity has leaked window android.widget.PopupWindow
-            stopTextSelectionMode();
+            // Force-hide regardless of the 300ms grace window to prevent WindowLeaked on quick detach.
+            if (mTextSelectionCursorController.forceHide()) {
+                mClient.copyModeChanged(isSelectingText());
+            }
 
             getViewTreeObserver().removeOnTouchModeChangeListener(mTextSelectionCursorController);
             mTextSelectionCursorController.onDetached();

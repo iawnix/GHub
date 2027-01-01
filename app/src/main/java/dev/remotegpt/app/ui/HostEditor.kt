@@ -28,6 +28,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import dev.remotegpt.app.*
 import dev.remotegpt.client.*
 import kotlinx.coroutines.*
@@ -416,7 +418,10 @@ internal fun validateHostDraft(profile: HostProfile, credentials: Map<String, Cr
             SecureScreenEffect()
             var answers by remember(prompt) { mutableStateOf(List(prompt.challenge.prompts.size) { "" }) }
             val visible = remember(prompt) { mutableStateMapOf<Int, Boolean>() }
-            AlertDialog(onDismissRequest = { prompt.answer.cancel() }, title = { Text(prompt.challenge.name.ifBlank { tr(R.string.ui_ssh_authentication) }) },
+            AlertDialog(
+                onDismissRequest = { prompt.answer.cancel() },
+                properties = DialogProperties(securePolicy = SecureFlagPolicy.SecureOn),
+                title = { Text(prompt.challenge.name.ifBlank { tr(R.string.ui_ssh_authentication) }) },
                 text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (prompt.challenge.instruction.isNotBlank()) Text(prompt.challenge.instruction)
                     prompt.challenge.prompts.forEachIndexed { index, (label, echo) ->

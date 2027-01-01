@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import dev.remotegpt.app.*
 import dev.remotegpt.client.*
 import java.util.Locale
@@ -41,7 +42,8 @@ import java.util.Locale
     var options by remember { mutableStateOf<RemoteFile?>(null) }
     var discard by remember { mutableStateOf(false) }
     val projectRoot = ws.selectedProject?.let(::projectPath)
-    val canAscendInsideProject = ws.editor == null && projectRoot != null && ws.filePath.startsWith("$projectRoot/") && ws.filePath != projectRoot
+    val canAscendInsideProject = ws.editor == null && projectRoot != null && ws.filePath != projectRoot &&
+        (if (projectRoot == "/") ws.filePath.startsWith("/") else ws.filePath.startsWith("$projectRoot/"))
     BackHandler(canAscendInsideProject) {
         vm.listFiles(ws.filePath.trimEnd('/').substringBeforeLast('/', "").ifBlank { "/" })
     }
@@ -134,13 +136,21 @@ import java.util.Locale
     } }
     ws.editor?.let { file ->
         val fileName = file.path.substringAfterLast('/')
-        if (fileName.startsWith(".env") || fileName.endsWith(".key") || fileName.endsWith(".pem")) {
+        val sensitive = fileName.startsWith(".env") || fileName.endsWith(".key") || fileName.endsWith(".pem")
+        if (sensitive) {
             SecureScreenEffect()
         }
         val dirty = ws.editorText != file.text
         val lineCount = remember(ws.editorText) { ws.editorText.count { it == '\n' } + 1 }
-        val close = { if (dirty) discard = true else vm.closeEditor() }
-        Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val close = { if (!ws.savingFile) { if (dirty) discard = true else vm.closeEditor() } }
+        Dialog(
+            onDismissRequest = close,
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                dismissOnBackPress = !ws.savingFile,
+                securePolicy = if (sensitive) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+            ),
+        ) {
             Scaffold(
                 snackbarHost = { snackbar?.let { WorkbenchSnackbarHost(it) } },
                 topBar = {

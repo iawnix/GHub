@@ -196,6 +196,9 @@ internal class TaskNotificationTracker {
             if (!request.writeRoot.isNullOrBlank() || !request.networkHost.isNullOrBlank()) return false
             val cmd = request.command ?: return false
             if (cmd.length > 160 || '\n' in cmd || '\r' in cmd) return false
+            // Reject shell chaining, subshells, and redirections that could be truncated in a collapsed notification.
+            if (cmd.contains("&&") || cmd.contains("||") || cmd.contains("$(") ||
+                cmd.any { it in setOf(';', '|', '`', '>', '<') }) return false
             return cmd.none { ch -> ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' }
         }
     }
@@ -311,7 +314,19 @@ internal class TaskNotifier(private val context: Context) {
         const val EXTRA_DECISION = "dev.remotegpt.app.extra.DECISION"
         const val EXTRA_TAG = "dev.remotegpt.app.extra.TAG"
         const val EXTRA_NONCE = "dev.remotegpt.app.extra.NONCE"
-        internal val launchNonce: String = UUID.randomUUID().toString()
+        @Volatile private var cachedNonce: String? = null
+
+        internal fun launchNonce(context: Context): String {
+            cachedNonce?.let { return it }
+            return synchronized(this) {
+                cachedNonce?.let { return it }
+                val prefs = context.applicationContext.getSharedPreferences("task_notifications", Context.MODE_PRIVATE)
+                val value = prefs.getString("launch_nonce", null)?.takeIf { it.isNotBlank() }
+                    ?: UUID.randomUUID().toString().also { prefs.edit().putString("launch_nonce", it).apply() }
+                cachedNonce = value
+                value
+            }
+        }
 
         fun createChannels(context: Context) {
             val manager = context.getSystemService(NotificationManager::class.java)
@@ -333,7 +348,7 @@ internal class TaskNotifier(private val context: Context) {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 .putExtra(EXTRA_HOST, host)
                 .putExtra(EXTRA_THREAD, thread)
-                .putExtra(EXTRA_NONCE, launchNonce)
+                .putExtra(EXTRA_NONCE, launchNonce(context))
             return PendingIntent.getActivity(context, tag.hashCode(), intent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         }
@@ -350,11 +365,15 @@ class TaskNotificationReceiver : BroadcastReceiver() {
         val host = intent.getStringExtra(TaskNotifier.EXTRA_HOST) ?: return
         val key = intent.getStringExtra(TaskNotifier.EXTRA_REQUEST) ?: return
         val decision = intent.getStringExtra(TaskNotifier.EXTRA_DECISION)?.takeIf { it in setOf("accept", "decline") } ?: return
+        val tag = intent.getStringExtra(TaskNotifier.EXTRA_TAG)
         val workbench = (context.applicationContext as RemoteApplication).workbench()
         // Keep the receiver process alive briefly via goAsync() so the WebSocket write thread can flush the SSH packet.
         val pendingResult = goAsync()
         val ok = workbench.approveFromNotification(host, key, decision)
         if (!ok) {
+            if (!tag.isNullOrBlank()) {
+                runCatching { NotificationManagerCompat.from(context).cancel(tag, TaskNotifier.NOTIFICATION_ID) }
+            }
             Toast.makeText(context, tr(R.string.notify_approval_unavailable), Toast.LENGTH_LONG).show()
             pendingResult.finish()
             return
