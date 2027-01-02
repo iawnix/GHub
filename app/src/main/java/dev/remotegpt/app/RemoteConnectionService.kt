@@ -50,7 +50,9 @@ class RemoteConnectionService : Service() {
         if (running) return START_STICKY
         createChannel()
         if (!promoteToForeground(notification(null))) {
-            app.keepAliveRequested = false
+            // Only clear the user preference when an explicit foreground launch failed;
+            // on Android 12+ START_STICKY background restarts, keep the preference so MainActivity.onStart() can resume.
+            if (launchedForeground) app.keepAliveRequested = false
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -98,7 +100,12 @@ class RemoteConnectionService : Service() {
         .setOnlyAlertOnce(true)
         .setSilent(true)
         .setCategory(NotificationCompat.CATEGORY_SERVICE)
-        .setContentIntent(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+        .setContentIntent(PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        ))
         .addAction(NotificationCompat.Action(R.drawable.ic_notification, tr(R.string.ui_stop_keeping_alive), stopIntent()))
         .build()
 

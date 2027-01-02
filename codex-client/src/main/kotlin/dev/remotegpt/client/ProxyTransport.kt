@@ -27,7 +27,9 @@ class ProxyTransport(private val ssh: SshConnection) : MessageTransport {
         val cancelHandle = callerJob?.invokeOnCompletion { cause -> if (cause != null) close() }
         try {
             ensureActive()
+            if (disposed.get()) throw CancellationException("Transport disposed")
             val channel = ssh.proxy().also { command = it }
+            if (disposed.get()) throw CancellationException("Transport disposed")
             // Always drain stderr separately. It must never enter the JSON/WebSocket parser.
             val observedFailure = AtomicReference<SharedSocketFailure>()
             val diagnostics = ioScope.launch {
@@ -55,6 +57,7 @@ class ProxyTransport(private val ssh: SshConnection) : MessageTransport {
             })
             ws.connectionLostTimeout = 30
             socket = ws
+            if (disposed.get()) throw CancellationException("Transport disposed")
             if (!ws.connectBlocking(20, TimeUnit.SECONDS)) {
                 withTimeoutOrNull(1_000) { diagnostics.join() }
                 val failure = observedFailure.get()
@@ -79,8 +82,14 @@ class ProxyTransport(private val ssh: SshConnection) : MessageTransport {
         current.send(text)
     }
     override fun close() {
-        if (!disposed.compareAndSet(false, true)) return
-        runCatching { socket?.close() }; runCatching { command?.close() }; ioScope.cancel()
+        disposed.set(true)
+        val currentSocket = socket
+        socket = null
+        val currentCommand = command
+        command = null
+        runCatching { currentSocket?.close() }
+        runCatching { currentCommand?.close() }
+        ioScope.cancel()
     }
 
     companion object {

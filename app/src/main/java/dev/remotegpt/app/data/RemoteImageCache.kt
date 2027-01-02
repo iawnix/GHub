@@ -4,6 +4,7 @@ import java.io.File
 import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
@@ -18,6 +19,9 @@ internal class RemoteImageCache(
     private val mutex = Mutex()
     private val inFlight = mutableMapOf<String, CompletableDeferred<File>>()
     private val clearGeneration = AtomicLong(0)
+    private val hostGenerations = ConcurrentHashMap<String, AtomicLong>()
+
+    private fun hostGeneration(host: String): Long = hostGenerations[host]?.get() ?: 0L
 
     data class Entry(val file: File, val retained: Set<String>)
 
@@ -38,6 +42,7 @@ internal class RemoteImageCache(
         download: suspend (OutputStream) -> Unit,
     ): Entry = withContext(Dispatchers.IO) {
         val generation = clearGeneration.get()
+        val hostGen = host?.takeIf { it.isNotBlank() }?.let(::hostGeneration) ?: 0L
         val file = entryFile(key, host)
         // Fast path + in-flight deduplication under a short-lived lock; never hold mutex during SFTP I/O.
         var owner = false
@@ -76,11 +81,12 @@ internal class RemoteImageCache(
             temporary.outputStream().use { download(it) }
             ensureActive()
             val entry = mutex.withLock {
-                val parent = file.parentFile ?: directory
-                if (!parent.isDirectory && !parent.mkdirs()) throw java.io.IOException("Cannot create image cache")
-                if (clearGeneration.get() != generation) {
+                if (clearGeneration.get() != generation ||
+                    (host != null && host.isNotBlank() && hostGeneration(host) != hostGen)) {
                     throw java.io.IOException("Image cache was cleared while downloading")
                 }
+                val parent = file.parentFile ?: directory
+                if (!parent.isDirectory && !parent.mkdirs()) throw java.io.IOException("Cannot create image cache")
                 if (!temporary.renameTo(file)) {
                     if (!file.exists()) throw java.io.IOException("Cannot store image preview")
                 }
@@ -94,13 +100,18 @@ internal class RemoteImageCache(
             throw e
         } finally {
             temporary.delete()
-            mutex.withLock {
-                if (inFlight[key] === waiter) inFlight.remove(key)
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (inFlight[key] === waiter) inFlight.remove(key)
+                }
             }
         }
     }
 
     suspend fun clearHost(host: String) = withContext(Dispatchers.IO) {
+        if (host.isNotBlank()) {
+            hostGenerations.computeIfAbsent(host) { AtomicLong(0) }.incrementAndGet()
+        }
         mutex.withLock {
             val dir = hostDirectory(host)
             if (dir.isDirectory) {

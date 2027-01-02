@@ -89,7 +89,7 @@ class SshConnection private constructor(val profile: HostProfile, private val ch
                             }.getOrDefault(emptyList())
                     })
                     val cancelHandle = callerJob?.invokeOnCompletion { cause ->
-                        if (cause != null) runCatching { ssh.close() }
+                        if (cause != null) chain.toList().asReversed().forEach { runCatching { it.close() } }
                     }
                     try {
                         if (previous == null) ssh.connect(endpoint.host, endpoint.port)
@@ -123,6 +123,7 @@ class SshConnection private constructor(val profile: HostProfile, private val ch
                         cancelHandle?.dispose()
                     }
                     ensureActive()
+                    ssh.timeout = 30_000
                     ssh.connection.keepAlive.keepAliveInterval = 20
                 }
                 SshConnection(profile, chain)
@@ -147,16 +148,24 @@ class SshConnection private constructor(val profile: HostProfile, private val ch
                     coroutineScope {
                         val errors = async { drainSocketDiagnostics(process.errorStream, classifySocketFailure) }
                         val output = async { readLimited(process.inputStream, 1_048_576) }
-                        withTimeout(30_000) {
-                            process.join(25, TimeUnit.SECONDS)
-                            if (process.exitStatus == null) { process.close(); throw RemoteCommandTimeout() }
-                            val body = output.await()
-                            val socketFailure = errors.await()
-                            if (process.exitStatus != 0) {
-                                val failure = if (classifySocketFailure) socketFailure ?: drainSocketDiagnostics(body.inputStream()) else null
-                                throw failure?.exception() ?: RemoteCommandFailed()
+                        // Close the remote channel immediately if either reader fails so blocking reads cannot deadlock coroutineScope.
+                        errors.invokeOnCompletion { if (it != null) runCatching { process.close() } }
+                        output.invokeOnCompletion { if (it != null) runCatching { process.close() } }
+                        try {
+                            withTimeout(30_000) {
+                                process.join(25, TimeUnit.SECONDS)
+                                if (process.exitStatus == null) { process.close(); throw RemoteCommandTimeout() }
+                                val body = output.await()
+                                val socketFailure = errors.await()
+                                if (process.exitStatus != 0) {
+                                    val failure = if (classifySocketFailure) socketFailure ?: drainSocketDiagnostics(body.inputStream()) else null
+                                    throw failure?.exception() ?: RemoteCommandFailed()
+                                }
+                                body.decodeToString()
                             }
-                            body.decodeToString()
+                        } catch (e: Throwable) {
+                            runCatching { process.close() }
+                            throw e
                         }
                     }
                 } finally {

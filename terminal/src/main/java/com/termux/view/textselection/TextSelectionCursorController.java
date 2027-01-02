@@ -55,12 +55,21 @@ public class TextSelectionCursorController implements CursorController {
 
     @Override
     public boolean hide() {
+        return hideInternal(false);
+    }
+
+    /** Immediately hides handles and action mode regardless of show grace window (used on view detach). */
+    public boolean forceHide() {
+        return hideInternal(true);
+    }
+
+    private boolean hideInternal(boolean force) {
         if (!isActive()) return false;
 
         // prevent hide calls right after a show call, like long pressing the down key
         // 300ms seems long enough that it wouldn't cause hide problems if action button
         // is quickly clicked after the show, otherwise decrease it
-        if (System.currentTimeMillis() - mShowStartTime < 300) {
+        if (!force && System.currentTimeMillis() - mShowStartTime < 300) {
             return false;
         }
 

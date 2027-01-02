@@ -14,7 +14,10 @@ import dev.remotegpt.client.ServerRequest
 import dev.remotegpt.client.SshEndpoint
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import java.io.IOException
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -98,6 +101,16 @@ class HardeningUnitTest {
 
         assertTrue(TaskNotificationTracker.canApproveDirectly(req { put("command", "./gradlew test") }, question = false))
         assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo ok\nrm -rf /") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo ok & rm -rf /") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo ok && rm -rf /") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo ok || rm -rf /") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo ok; rm -rf /") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "cat a | sh") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo $(whoami)") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "(rm -rf /)") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo `whoami`") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo ok > /tmp/out") }, question = false))
+        assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "cat < /etc/passwd") }, question = false))
         assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "a".repeat(161)) }, question = false))
         assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "echo \u202Eevil") }, question = false))
         assertFalse(TaskNotificationTracker.canApproveDirectly(req { put("command", "ls"); put("grantRoot", "/etc") }, question = false))
@@ -141,6 +154,51 @@ class HardeningUnitTest {
         )
         assertNotNull(validateHostDraft(profile, emptyMap(), checkCredentials = true))
         assertNull(validateHostDraft(profile, emptyMap(), checkCredentials = false))
+    }
+
+    @Test fun remoteImageCacheRecoversAfterCancelledDownloadAndBlocksRecreatedHostDir() = runBlocking {
+        val dir = Files.createTempDirectory("image-cache-cancel-test").toFile()
+        try {
+            val cache = RemoteImageCache(dir)
+            val started = CompletableDeferred<Unit>()
+            val neverFinish = CompletableDeferred<Unit>()
+            val cancelledJob = launch {
+                cache.get("h1:/cancelled.png", { null }, host = "h1") {
+                    started.complete(Unit)
+                    neverFinish.await()
+                }
+            }
+            started.await()
+            cancelledJob.cancelAndJoin()
+
+            // A subsequent request for the exact same key must succeed instead of hitting a poisoned inFlight entry.
+            val recovered = cache.get("h1:/cancelled.png", { null }, host = "h1") { out ->
+                out.write("recovered".toByteArray())
+            }
+            assertTrue(recovered.file.exists())
+            assertEquals("recovered", recovered.file.readText())
+
+            // Deleting host h1 while a download is in flight must reject the stale download and leave no host dir.
+            val secondStarted = CompletableDeferred<Unit>()
+            val resumeDownload = CompletableDeferred<Unit>()
+            val staleDownload = async {
+                runCatching {
+                    cache.get("h1:/race.png", { null }, host = "h1") { out ->
+                        secondStarted.complete(Unit)
+                        resumeDownload.await()
+                        out.write("stale".toByteArray())
+                    }
+                }
+            }
+            secondStarted.await()
+            cache.clearHost("h1")
+            resumeDownload.complete(Unit)
+            val result = staleDownload.await()
+            assertTrue(result.exceptionOrNull() is IOException)
+            assertTrue(dir.listFiles().orEmpty().none { it.isDirectory && it.walkTopDown().any { f -> f.isFile } })
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 
     @Test fun formatByteSizeUsesConsistentUnits() {

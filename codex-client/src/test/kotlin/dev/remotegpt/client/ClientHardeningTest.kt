@@ -167,4 +167,57 @@ class ClientHardeningTest {
         assertEquals("on-request", legacySummary.approvalPolicy)
         assertEquals("read-only", legacySummary.sandboxPolicy)
     }
+
+    @Test fun `pre-send closed transport on mutation throws CONNECTION_CLOSED instead of UncertainDelivery`() = runTest {
+        val transport = ManualTransport()
+        val rpc = RpcClient(transport, timeoutMs = 5_000)
+        rpc.connect()
+        transport.closed = true
+        val error = assertFailsWith<ClientStateException> {
+            rpc.request("turn/start", mutation = true)
+        }
+        assertEquals(ClientErrorCode.CONNECTION_CLOSED, error.code)
+        rpc.close()
+    }
+
+    @Test fun `malformed timeline items and non-object JSON frames do not crash consumer`() = runTest {
+        val transport = ManualTransport()
+        val rpc = RpcClient(transport)
+        rpc.connect()
+        transport.incoming("[1, 2, 3]")
+        transport.incoming("""{"id":{"nested":true},"result":{}}""")
+        assertTrue(rpc.isConnected)
+
+        val page = buildJsonObject {
+            putJsonArray("data") {
+                add(JsonPrimitive("not-an-object"))
+                add(buildJsonObject {
+                    put("id", "turn-1")
+                    put("status", "completed")
+                    putJsonArray("items") {
+                        add(JsonPrimitive("bad-item"))
+                        add(buildJsonObject { put("type", "agentMessage"); put("text", "missing id") })
+                        add(buildJsonObject {
+                            put("id", "fc-1"); put("type", "fileChange")
+                            putJsonArray("changes") {
+                                add(JsonPrimitive("bad-change"))
+                                add(buildJsonObject { put("path", "a.kt"); put("diff", "+x") })
+                            }
+                        })
+                    }
+                })
+            }
+        }
+        val history = Timeline.history("t1", page)
+        assertEquals(1, history.items.size)
+        assertEquals("fc-1", history.items.single().id)
+        assertEquals("a.kt\n+x", history.items.single().text)
+
+        val updated = Timeline.notification(history, "item/completed", buildJsonObject {
+            put("threadId", "t1"); put("turnId", "turn-1")
+            putJsonObject("item") { put("type", "agentMessage"); put("text", "missing id") }
+        })
+        assertEquals(history.items, updated.items)
+        rpc.close()
+    }
 }
