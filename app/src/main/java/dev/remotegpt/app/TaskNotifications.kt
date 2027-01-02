@@ -196,9 +196,8 @@ internal class TaskNotificationTracker {
             if (!request.writeRoot.isNullOrBlank() || !request.networkHost.isNullOrBlank()) return false
             val cmd = request.command ?: return false
             if (cmd.length > 160 || '\n' in cmd || '\r' in cmd) return false
-            // Reject shell chaining, subshells, and redirections that could be truncated in a collapsed notification.
-            if (cmd.contains("&&") || cmd.contains("||") || cmd.contains("$(") ||
-                cmd.any { it in setOf(';', '|', '`', '>', '<') }) return false
+            // Reject shell chaining, background execution, subshells, and redirections that could be truncated in a collapsed notification.
+            if (cmd.any { it in setOf('&', ';', '|', '`', '>', '<', '(', ')') }) return false
             return cmd.none { ch -> ch.isISOControl() || ch in '\u202A'..'\u202E' || ch in '\u2066'..'\u2069' }
         }
     }
