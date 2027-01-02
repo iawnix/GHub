@@ -66,8 +66,9 @@ import kotlin.math.roundToInt
     LaunchedEffect(preferences.extraKeys) { extraKeys = preferences.extraKeys }
     LaunchedEffect(fontSize) { delay(300); if (fontSize != preferences.fontSize) onFontSize(fontSize) }
     val lastFont by rememberUpdatedState(fontSize)
+    val lastSavedFont by rememberUpdatedState(preferences.fontSize)
     val saveFont by rememberUpdatedState(onFontSize)
-    DisposableEffect(Unit) { onDispose { saveFont(lastFont) } }
+    DisposableEffect(Unit) { onDispose { if (lastFont != lastSavedFont) saveFont(lastFont) } }
     val modifiers = remember(selected?.id) { TerminalModifiers() }
     var view by remember { mutableStateOf<TerminalView?>(null) }
     var running by remember(selected?.session) { mutableStateOf(selected?.session?.isRunning() == true) }
@@ -164,6 +165,7 @@ import kotlin.math.roundToInt
                 Row(Modifier.weight(1f).fillMaxWidth().background(terminalBackground)) {
                     Box(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 8.dp, vertical = if (compactInput) 2.dp else 6.dp)) {
                         key(selected.id) {
+                            val appliedPalette = remember { arrayOfNulls<IntArray>(1) }
                             AndroidView(factory = { ctx ->
                                 TerminalView(ctx, null).apply {
                                     isFocusable = true; isFocusableInTouchMode = true
@@ -172,7 +174,10 @@ import kotlin.math.roundToInt
                                     tag = pixels
                                     setTypeface(Typeface.MONOSPACE)
                                     setTerminalViewClient(object : ViewCallbacks() {
-                                        override fun onEmulatorSet() { updatePalette(this@apply, currentPalette) }
+                                        override fun onEmulatorSet() {
+                                            updatePalette(this@apply, currentPalette)
+                                            appliedPalette[0] = currentPalette
+                                        }
                                         override fun readControlKey() = modifiers.ctrl.active
                                         override fun readAltKey() = modifiers.alt.active
                                         override fun readShiftKey() = modifiers.shift.active
@@ -191,7 +196,10 @@ import kotlin.math.roundToInt
                             }, modifier = Modifier.fillMaxSize(), update = { terminal ->
                                 val pixels = (fontSize * density.density * density.fontScale).roundToInt()
                                 if (terminal.tag != pixels) { terminal.setTextSize(pixels); terminal.tag = pixels }
-                                updatePalette(terminal, palette)
+                                if (appliedPalette[0] !== palette) {
+                                    updatePalette(terminal, palette)
+                                    appliedPalette[0] = palette
+                                }
                             }, onRelease = { terminal -> if (view === terminal) view = null })
                             DisposableEffect(selected.session, view) {
                                 val attached = view

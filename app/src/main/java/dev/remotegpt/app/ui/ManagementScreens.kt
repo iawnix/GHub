@@ -441,14 +441,15 @@ private fun formatStorageBytes(bytes: Long): String = formatByteSize(bytes)
 
 @Composable private fun AccountRateLimitCards(limits: AccountRateLimits?, loading: Boolean) {
     val colors = MaterialTheme.colorScheme
+    val showLoadingPlaceholder = loading && limits == null
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(tr(R.string.ui_codex_usage_limits), Modifier.semantics { heading() },
             style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
-        if (loading || limits == null || (limits.primary == null && limits.secondary == null)) {
+        if (showLoadingPlaceholder || limits == null || (limits.primary == null && limits.secondary == null)) {
             RateLimitSurface {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    if (loading) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
-                    Text(tr(if (loading) R.string.ui_loading_usage_limits else R.string.ui_usage_limits_unavailable),
+                    if (showLoadingPlaceholder) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                    Text(tr(if (showLoadingPlaceholder) R.string.ui_loading_usage_limits else R.string.ui_usage_limits_unavailable),
                         color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                 }
             }
@@ -457,7 +458,7 @@ private fun formatStorageBytes(bytes: Long): String = formatByteSize(bytes)
             RateLimitWindowCard(limits.secondary, tr(R.string.ui_secondary_usage_window))
         }
     }
-    if (!loading && limits != null && limits.additionalBuckets.isNotEmpty()) {
+    if (!showLoadingPlaceholder && limits != null && limits.additionalBuckets.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(tr(R.string.ui_independent_model_limits), Modifier.semantics { heading() },
                 style = MaterialTheme.typography.titleSmall, color = colors.onSurface)
@@ -498,17 +499,20 @@ private fun formatStorageBytes(bytes: Long): String = formatByteSize(bytes)
 @Composable private fun RateLimitWindowDetails(window: RateLimitWindow, defaultTitle: String) {
     val colors = MaterialTheme.colorScheme
     val locale = LocalConfiguration.current.locales[0] ?: Locale.getDefault()
-    val percent = NumberFormat.getPercentInstance(locale)
+    val percent = remember(locale) { NumberFormat.getPercentInstance(locale) }
+    val measureFormat = remember(locale) { MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.WIDE) }
+    val dateFormat = remember(locale) { DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale) }
     val duration = window.durationMinutes?.let { minutes ->
         val measure = when {
             minutes % 1_440 == 0L -> Measure(minutes / 1_440, MeasureUnit.DAY)
             minutes % 60 == 0L -> Measure(minutes / 60, MeasureUnit.HOUR)
             else -> Measure(minutes, MeasureUnit.MINUTE)
         }
-        MeasureFormat.getInstance(locale, MeasureFormat.FormatWidth.WIDE).format(measure)
+        measureFormat.format(measure)
     }
-    val reset = window.resetsAt?.let {
-        DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT, locale).format(Date(it * 1000))
+    val reset = window.resetsAt?.let { raw ->
+        val millis = if (raw >= 100_000_000_000L) raw else raw * 1000
+        dateFormat.format(Date(millis))
     }
     val progress = (window.usedPercent / 100f).coerceIn(0f, 1f)
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,

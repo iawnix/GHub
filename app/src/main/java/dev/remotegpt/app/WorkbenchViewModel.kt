@@ -1237,10 +1237,11 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
     fun refreshAccountRateLimits(host: String) {
         val rt = runtimes[host] ?: return
         if (ui(host).connection != ConnectionStatus.ONLINE || rt.rateLimitsRead?.isActive == true) return
-        update(host) { it.copy(accountRateLimits = null, loadingAccountRateLimits = true) }
-        rt.rateLimitsRead = viewModelScope.launch {
+        update(host) { it.copy(loadingAccountRateLimits = true) }
+        rt.rateLimitsRead = rt.scope.launch {
+            var fetched = false
             val limits = try {
-                rt.api.accountRateLimits()
+                rt.api.accountRateLimits().also { fetched = true }
             } catch (e: TimeoutCancellationException) {
                 record("rate_limits_sync_failed", "timeout")
                 null
@@ -1251,7 +1252,12 @@ class WorkbenchViewModel(application: Application) : AndroidViewModel(applicatio
                 null
             }
             if (runtimes[host] === rt) {
-                update(host) { it.copy(accountRateLimits = limits, loadingAccountRateLimits = false) }
+                update(host) { current ->
+                    current.copy(
+                        accountRateLimits = if (fetched) limits else current.accountRateLimits,
+                        loadingAccountRateLimits = false,
+                    )
+                }
             }
         }
     }

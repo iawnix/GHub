@@ -243,7 +243,9 @@ import java.util.Locale
         }
     }
     val scroll = rememberScrollState()
-    LaunchedEffect(path) { scroll.scrollTo(scroll.maxValue) }
+    LaunchedEffect(path, scroll.maxValue) {
+        if (scroll.maxValue > 0) scroll.scrollTo(scroll.maxValue)
+    }
     Row(
         modifier = modifier.horizontalScroll(scroll).padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
